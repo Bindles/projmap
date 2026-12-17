@@ -11,3 +11,9 @@
 - [ ] Test the hidden lock strip on a real folder when the user asks (covered on temp folders in tests).
 - [x] Add a "Copy path" button to Freebuff Desktop rows (optional).
 - [x] Add real screenshots to the website (docs/screenshots/).
+- [x] Add the "Add to map" button on Freebuff Desktop local rows (map entry only, real project name).
+- [x] Add "Make first commit" for repos with no commits (stages only README/AGENTS/TODO).
+- [x] Add "Remove from map" for missing folders (map entry only).
+- [x] Add keyboard shortcuts help panel (press ? or use the sidebar row).
+- [x] Fix card meta and language legend truncation at 1040 px.
+- [x] Polish copy, singular/plural counts, reflog prefix, screenshots, docs and version 1.0.0.

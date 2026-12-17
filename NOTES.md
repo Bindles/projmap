@@ -6,17 +6,33 @@ Detailed handoff for the next dev session. Read this before you change code.
 
 - Repo: https://github.com/Bindles/projmap (public), branch `main`.
 - Website: https://bindles.github.io/projmap/ (GitHub Pages from `docs/`).
-- Release: v0.2.0 with a Linux x86_64 tarball (v0.1.0 was the first release).
-- Build: `cargo build --release` is clean (no warnings).
-- Tests: `cargo test --release` -> 21 pass (14 in `projects.rs`, 7 in `stats.rs`).
+- Release: v1.0.0 with a Linux x86_64 tarball (v0.2.0 was before it).
+- Build: `cargo build --release` is clean (no warnings), clippy clean.
+- Tests: `cargo test --release` -> 23 pass (16 in `projects.rs`, 7 in `stats.rs`).
 - Binary: `~/Projects/projmap/target/release/projmap`.
 - Launcher: `~/.local/share/applications/projmap.desktop`.
-- GUI was checked on screen with `grim` screenshots at 1040x860 and in a
-  wide tiled window (1896x1030). Screenshots live in `docs/screenshots/`
-  (`home.png`, `project.png`, `quick-jump.png`).
+- GUI was checked with `grim` screenshots at 1240x1100 and 1040x860.
+  Screenshots live in `docs/screenshots/` (`home.png`, `project.png`,
+  `quick-jump.png`, `help.png`).
 
 ## What changed in the latest rounds
 
+- 1.0 polish:
+  - `?` key or the sidebar "Keyboard shortcuts" row opens a modal help panel
+    (Esc or `?` closes); Ctrl shortcuts still work while it is open.
+  - Freebuff Desktop local rows use two lines: name + full path + size, then
+    Open folder, Copy path, New chat, Add to map. Add to map calls
+    `add_existing_named` so the map uses the real Freebuff name (e.g. `2pc21`)
+    instead of the folder UUID, and changes nothing on disk. Each row has
+    unique element ids.
+  - Project page: a repo with 0 commits shows "Make first commit"
+    (`make_first_commit`: stages only existing README/AGENTS/TODO, commits
+    "Initial commit"). A missing folder shows a banner, hides setup actions,
+    and offers "Remove from map" (`Registry::remove_project`, map only).
+  - Card meta line and language legend no longer truncate at 1040 px (donut
+    118/28, legend col width 46). `last_commit` strips git reflog prefixes
+    ("commit (initial): ", "commit: ", ...). Counts use singular words
+    (1 file · 1 line · 1 commit).
 - Freebuff Desktop section now lists **all** projects from `state.json`:
   local folders (Open folder, Copy path, New chat, optional sizes) and
   cloud projects (compact grid with a `cloud` chip). Reads `state.json.bak`
@@ -65,9 +81,10 @@ Detailed handoff for the next dev session. Read this before you change code.
 - `src/main.rs` (~120 KB): all GPUI UI, state, key handling, panels, cards,
   charts. Do not add a framework on top. Keep it one file until it hurts.
 - `src/projects.rs`: map file (`~/Projects/.projmap.json`), disk sync,
-  `create_project`, `add_existing`, `ensure_structure`, `git_info`, `touch`
-  (frecency), `freebuff_lock`, `strip_freebuff_lock`,
-  `freebuff_local_projects` (read-only state.json reader).
+  `create_project`, `add_existing` / `add_existing_named`, `ensure_structure`,
+  `make_first_commit`, `remove_project`, `git_info`, `touch` (frecency),
+  `freebuff_lock`, `strip_freebuff_lock`, `freebuff_projects` (read-only
+  state.json + `.bak` + `local-projects/` scan, local and cloud).
 - `src/stats.rs`: file/language scan, 14-day activity, recent commits,
   largest files, TODO counts, health score, `dir_size`, frecency helpers,
   parallel helpers (`project_stats_many`, `measure_dirs_many`).
@@ -79,10 +96,12 @@ Detailed handoff for the next dev session. Read this before you change code.
 1. One folder = one project = one git repo. Root is `~/Projects`
    (override with `PROJMAP_ROOT`).
 2. Never move `~/Work` or `~/Deebuff` projects. Never move or strip any
-   real Freebuff project unless the user asks.
+   real Freebuff project unless the user asks. The only map change from the
+   Freebuff list is the Add to map button the user clicks (map entry only).
 3. The map file must stay account independent: `~/Projects/.projmap.json`
    only. Never read login data to build it. The Freebuff Desktop reader
-   ignores `authSessions` and cloud projects.
+   ignores `authSessions`; cloud projects are listed read-only in the desk
+   section and never added to the map automatically.
 4. No project tree in the sidebar. Cards and plain words only.
 5. Stats are cached in `HashMap<String, ProjectStats>` and only recomputed
    on select, create, add, repair, refresh. Keep the draw loop file-free.
@@ -96,13 +115,13 @@ Detailed handoff for the next dev session. Read this before you change code.
 - Sidebar (280 px): brand, search box (first), + New project (Ctrl+N),
   + Add folder (Ctrl+O), Quick jump (Ctrl+K) with shortcut hints,
   4 views with counts (All projects, Needs a hand, On a roll, Resting),
-  Refresh from disk, footer stats. Filter logic: `needs_hand` =
+  Refresh from disk, Keyboard shortcuts (`?`), footer stats. Filter logic: `needs_hand` =
   `!all_ok || dirty`; `OnRoll` = commits in the last 7 days; `Resting` =
   neither.
-- Dialogs (new project, add folder, quick jump, hidden lock tool) draw as
-  centered modal panels over a dim backdrop (`modal_backdrop`,
+- Dialogs (new project, add folder, quick jump, help panel, hidden lock tool)
+  draw as centered modal panels over a dim backdrop (`modal_backdrop`,
   `modal_panel`, `modal_title`); Esc closes them. Held in `modal` and
-  added last to the root element.
+  added last to the root element. The help panel opens with `?`.
 - Status line: fixed 28 px bar at the bottom of main; shows a hint when
   empty so the page never jumps.
 - Home: project cards (health ring, status chip, `no remote` chip when
@@ -112,8 +131,9 @@ Detailed handoff for the next dev session. Read this before you change code.
 - "From Freebuff Desktop" section below the cards: header with counts
   (`N projects · X local folders · Y cloud`), Show sizes (local folders
   only), local rows with name, short path, optional size, Open folder, Copy
-  path, New chat, then a compact wrapped grid of cloud project tiles (name +
-  `cloud` chip). Data comes from `freebuff_projects` in `desk`.
+  path, New chat, Add to map, then a compact wrapped grid of cloud project
+  tiles (name + `cloud` chip). Data comes from `freebuff_projects` in
+  `desk`.
 - Quick jump palette (`Ctrl+K` / `Ctrl+P`): fuzzy match, sorted by
   frecency = `visits * 3 + recency bonus` (6 if <1h, 4 if <1d, 2 if <7d,
   0.5 if <30d). `Enter` opens, arrows move, `Esc` closes.
@@ -121,9 +141,11 @@ Detailed handoff for the next dev session. Read this before you change code.
   health ring), then a scroll area with stat tiles, language donut
   (`canvas()` + `PathBuilder::fill()` + `window.paint_path`), 14-day
   activity bars, setup file checks, TODO progress, history/GitHub (with
-  "Make a git repo" when no `.git`), recent commits, largest files.
-  Actions: new Freebuff chat (`foot -D <path> -e freebuff`), terminal,
-  folder, Copy path (`cx.write_to_clipboard`), GitHub.
+  "Make a git repo" when no `.git` and "Make first commit" when a repo has 0
+  commits), recent commits, largest files. A missing folder shows a banner,
+  hides setup actions, and offers Remove from map. Actions: new Freebuff chat
+  (`foot -D <path> -e freebuff`), terminal, folder, Copy path
+  (`cx.write_to_clipboard`), GitHub.
 - Create project (`Ctrl+N`): one name; makes folder, `git init`, README,
   AGENTS, TODO, first commit. Celebration banner on success.
 - Add folder (`Ctrl+O`): type a path (`~` works), Enter adds it to
@@ -133,7 +155,7 @@ Detailed handoff for the next dev session. Read this before you change code.
   it becomes empty). It never touches `~/.config/freebuff-desktop`.
 - Search (`/`): filters cards by name; spaces allowed.
 - Keys: `/`, `Ctrl+K`, `Ctrl+P`, `Ctrl+N`, `Ctrl+O`, `Ctrl+R`,
-  `Ctrl+Shift+U`, `Enter`, `Esc`.
+  `Ctrl+Shift+U`, `Enter`, `Esc`, `?`.
 
 ## Keyboard / GPUI notes
 
@@ -184,22 +206,16 @@ Example: `~/Projects/agent2agent/.freebuff/project-id` =
 `5505cb5c-1bf3-40a9-8891-e30810e11b0f`. ProjMap's hidden tool removes
 only that file.
 
-## Useful next steps (ranked)
+## Ideas for later
 
-1. **Visual check with the user.** Ask for a screenshot or report: card
-   spacing at 1040 px wide, palette colors, add-folder panel, "From
-   Freebuff Desktop" section rows and sizes, project page scroll, donut
-   rendering. Fix what they see.
+1. **Visual check with the user.** Ask for a screenshot or report of anything
+   that looks off at their window size or theme. Fix what they see.
 2. **Real lock strip test.** Only with user approval on a folder they
    choose. Confirm `.freebuff/project-id` is gone and nothing else changed.
-4. **Non-destructive cleanup helper.** Show the 40 GB total and per-project
+3. **Non-destructive cleanup helper.** Show the 40 GB total and per-project
    size for Freebuff Desktop folders. Never delete without a clear yes.
-5. **Screenshots on the website.** Add a `docs/screenshots/` folder and
-   real images once the UI has been checked on screen.
-6. **Palette extras.** Recent-first empty state, or path segments in search.
+4. **Palette extras.** Recent-first empty state, or path segments in search.
    Spaces already work.
-7. **Fix-structure edge cases.** A repo with zero commits and existing files
-   does not auto-commit; consider a "Make first commit" action.
 
 ## Verify
 
@@ -215,7 +231,11 @@ focus with `hyprctl dispatch 'hl.dsp.focus({ workspace = "9" })'`, and take a
 window-only screenshot with `grim -g "x,y WxH" out.png`. `wtype` sends keys
 (`-M ctrl -k k -m ctrl`, `-k Return`, `-k Escape`, text) to test shortcuts and
 typing. NOTE: never `pkill -f` with a pattern that matches your own shell
-command; use `pkill -x projmap`.
+command; use `pkill -x projmap`. The 1.0 checks used a private headless sway
+(`WAYLAND_DISPLAY=wayland-2`), `grim`, `wtype`, and a small wlr virtual
+pointer client to click buttons, so other apps on the real desktop were not
+touched. Always use `PROJMAP_ROOT=/tmp/...` when testing buttons that change
+the map or run git.
 
 `bindles/filesys` on GitHub returned 404 on Dec 16, 2026. If the user
 gives access or a link, read it and align the card design with its

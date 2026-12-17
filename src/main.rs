@@ -9,7 +9,7 @@ use gpui::prelude::*;
 use gpui::*;
 use gpui_platform::application;
 use projects::{
-    ensure_structure, freebuff_lock, freebuff_projects, freebuff_state_path,
+    ensure_structure, freebuff_lock, freebuff_projects, freebuff_state_path, make_first_commit,
     strip_freebuff_lock, FreebuffProject, Registry,
 };
 use stats::{
@@ -204,6 +204,10 @@ fn label(text: &'static str) -> Div {
         .child(text)
 }
 
+fn count_word(n: u64, word: &str) -> String {
+    format!("{} {}{}", human_count(n), word, if n == 1 { "" } else { "s" })
+}
+
 fn label_dot(color: u32, text: &'static str) -> Div {
     div()
         .flex()
@@ -214,7 +218,7 @@ fn label_dot(color: u32, text: &'static str) -> Div {
         .child(label(text))
 }
 
-fn action_primary(id: &'static str, text: &'static str) -> Stateful<Div> {
+fn action_primary(id: impl Into<ElementId>, text: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .px_3()
@@ -230,7 +234,7 @@ fn action_primary(id: &'static str, text: &'static str) -> Stateful<Div> {
         .child(text)
 }
 
-fn action_plain(id: &'static str, text: &'static str) -> Stateful<Div> {
+fn action_plain(id: impl Into<ElementId>, text: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .px_3()
@@ -247,7 +251,7 @@ fn action_plain(id: &'static str, text: &'static str) -> Stateful<Div> {
         .child(text)
 }
 
-fn action_disabled(id: &'static str, text: &'static str) -> Stateful<Div> {
+fn action_disabled(id: impl Into<ElementId>, text: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .px_3()
@@ -566,7 +570,7 @@ fn language_card(langs: &[LangSlice], caption: String) -> Div {
                         .font_family(MONO_FONT)
                         .text_xs()
                         .text_color(rgb(DIM))
-                        .w(px(54.))
+                        .w(px(46.))
                         .child(human_count(l.lines)),
                 ),
         );
@@ -579,7 +583,7 @@ fn language_card(langs: &[LangSlice], caption: String) -> Div {
                 .flex_row()
                 .items_center()
                 .gap_4()
-                .child(donut(132.0, 30.0, parts))
+                .child(donut(118.0, 28.0, parts))
                 .child(legend),
         )
         .child(div().text_xs().text_color(rgb(DIM)).child(caption))
@@ -632,7 +636,7 @@ fn activity_card(s: &ProjectStats) -> Div {
                         .text_lg()
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(ACCENT))
-                        .child(format!("{} commits", s.recent_commits)),
+                        .child(count_word(s.recent_commits, "commit")),
                 )
                 .child(
                     div()
@@ -721,6 +725,7 @@ struct ProjMapApp {
     palette_query: String,
     palette_idx: usize,
     unlock: bool,
+    help: bool,
     adding: bool,
     add_path: String,
     desk: Vec<FreebuffProject>,
@@ -752,6 +757,7 @@ impl ProjMapApp {
             palette_query: String::new(),
             palette_idx: 0,
             unlock: false,
+            help: false,
             adding: false,
             add_path: String::new(),
             desk: freebuff_projects(&freebuff_state_path()),
@@ -1098,10 +1104,12 @@ impl ProjMapApp {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
         if mods.control && mods.shift && !mods.alt && key == "u" {
+            self.help = false;
             self.toggle_unlock(cx);
             return;
         }
         if mods.control && !mods.shift && !mods.alt {
+            self.help = false;
             match key {
                 "n" => {
                     self.start_create(window, cx);
@@ -1121,6 +1129,13 @@ impl ProjMapApp {
                 }
                 _ => {}
             }
+        }
+        if self.help {
+            if key == "escape" || ev.keystroke.key_char.as_deref() == Some("?") {
+                self.help = false;
+                cx.notify();
+            }
+            return;
         }
         if self.palette {
             match key {
@@ -1295,6 +1310,16 @@ impl ProjMapApp {
                     if let Some(ch) = ev.keystroke.key_char.as_deref() {
                         if ch == "/" {
                             self.start_search(window, cx);
+                        } else if ch == "?" {
+                            self.help = true;
+                            self.creating = false;
+                            self.searching = false;
+                            self.adding = false;
+                            self.palette = false;
+                            self.unlock = false;
+                            self.status.clear();
+                            self.status_bad = false;
+                            cx.notify();
                         }
                     }
                 }
@@ -1336,6 +1361,55 @@ impl ProjMapApp {
                 let msg = format!("Structure fixed: {}.", added.join(", "));
                 self.celebrate = Some(format!("{} looks sharp now!", name));
                 self.set_status(msg, false, cx)
+            }
+            Err(e) => self.set_status(e, true, cx),
+        }
+    }
+
+    fn first_commit(&mut self, path: String, name: String, cx: &mut Context<Self>) {
+        match make_first_commit(Path::new(&path)) {
+            Ok(msg) => {
+                self.refresh_stats(&path);
+                if msg.starts_with("Initial commit") {
+                    self.celebrate = Some(format!("{} has its first commit!", name));
+                }
+                self.set_status(msg, false, cx);
+            }
+            Err(e) => self.set_status(e, true, cx),
+        }
+    }
+
+    fn remove_from_map(&mut self, path: String, name: String, cx: &mut Context<Self>) {
+        if self.registry.remove_project(&path) {
+            self.stats.remove(&path);
+            self.selected = None;
+            self.unlock = false;
+            self.help = false;
+            self.celebrate = None;
+            self.set_status(
+                format!("Removed {name} from the map. Its folder was not touched."),
+                false,
+                cx,
+            );
+        } else {
+            self.set_status(format!("{name} is not in the map."), true, cx);
+        }
+    }
+
+    fn add_desk_to_map(&mut self, path: String, name: String, cx: &mut Context<Self>) {
+        let already = self.registry.projects.iter().any(|p| p.path == path);
+        if already {
+            self.set_status("That folder is already in the map.".into(), false, cx);
+            return;
+        }
+        match self.registry.add_existing_named(&path, Some(&name)) {
+            Ok(p) => {
+                self.refresh_stats(&p.path);
+                self.set_status(
+                    format!("Added {} to the map. Nothing moved or changed.", p.name),
+                    false,
+                    cx,
+                );
             }
             Err(e) => self.set_status(e, true, cx),
         }
@@ -1635,6 +1709,38 @@ impl Render for ProjMapApp {
                             .text_xs()
                             .text_color(rgb(DIM))
                             .child("Ctrl+R"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("help-btn")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                        this.help = true;
+                        this.creating = false;
+                        this.searching = false;
+                        this.adding = false;
+                        this.palette = false;
+                        this.unlock = false;
+                        this.status.clear();
+                        this.status_bad = false;
+                        cx.notify();
+                    }))
+                    .child(div().text_sm().text_color(rgb(DIM)).child("Keyboard shortcuts"))
+                    .child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_xs()
+                            .text_color(rgb(DIM))
+                            .child("?"),
                     ),
             );
 
@@ -2000,6 +2106,46 @@ impl Render for ProjMapApp {
             }
         }
 
+        if self.help {
+            let rows = [
+                ("/", "Search cards (spaces work)"),
+                ("Ctrl+K / Ctrl+P", "Quick jump palette"),
+                ("Ctrl+N", "New project"),
+                ("Ctrl+O", "Add existing folder"),
+                ("Ctrl+R", "Refresh from disk and the Freebuff Desktop list"),
+                ("Ctrl+Shift+U", "Freebuff lock tool (on a project page)"),
+                ("Up / Down", "Move in quick jump"),
+                ("Enter", "Open, create or add"),
+                ("Esc", "Close, clear search or go back"),
+                ("?", "Show this help"),
+            ];
+            let mut list = div().flex().flex_col().gap_1();
+            for (keys, text) in rows {
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .py_1()
+                        .child(
+                            div()
+                                .w(px(120.))
+                                .flex_none()
+                                .font_family(MONO_FONT)
+                                .text_xs()
+                                .text_color(rgb(ACCENT))
+                                .child(keys),
+                        )
+                        .child(div().text_sm().text_color(rgb(TEXT)).child(text)),
+                );
+            }
+            let panel = modal_panel(580.0, ACCENT)
+                .child(modal_title("Keyboard shortcuts", "Esc or ? closes"))
+                .child(list);
+            modal = Some(modal_backdrop().child(panel));
+        }
+
         if let Some(msg) = self.celebrate.clone() {
             main = main.child(
                 div()
@@ -2222,8 +2368,8 @@ impl Render for ProjMapApp {
                             .child(language_card(
                                 &s.languages,
                                 format!(
-                                    "{} lines counted (skips .git, target, node_modules, binaries)",
-                                    human_count(total_lang)
+                                    "{} counted (skips .git, target, node_modules, binaries)",
+                                    count_word(total_lang, "line")
                                 ),
                             )),
                     )
@@ -2299,7 +2445,7 @@ impl Render for ProjMapApp {
                                 if todo_frac >= 1.0 { GREEN } else { ACCENT },
                             )),
                     );
-                if !s.all_ok {
+                if !s.all_ok && !p.missing {
                     let p_repair = path_str.clone();
                     let n_repair = name_str.clone();
                     structure_card = structure_card.child(
@@ -2326,10 +2472,7 @@ impl Render for ProjMapApp {
                     "not a git repo yet".to_string()
                 };
                 let gh_line = if s.github.is_empty() {
-                    format!(
-                        "no remote yet — run in the folder: gh repo create {} --private --source=. --push",
-                        name_str
-                    )
+                    "no remote yet".to_string()
                 } else {
                     s.github.clone()
                 };
@@ -2367,7 +2510,19 @@ impl Render for ProjMapApp {
                             .text_color(rgb(if s.github.is_empty() { DIM } else { ACCENT }))
                             .child(gh_line),
                     )
-                    .when(!is_repo, |this| {
+                    .when(s.github.is_empty() && !p.missing, |this| {
+                        this.child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_size(px(10.))
+                                .text_color(rgb(DIM))
+                                .child(format!(
+                                    "gh repo create {} --private --source=. --push",
+                                    name_str
+                                )),
+                        )
+                    })
+                    .when(!is_repo && !p.missing, |this| {
                         let p_git = path_str.clone();
                         let n_git = name_str.clone();
                         this.child(
@@ -2376,6 +2531,17 @@ impl Render for ProjMapApp {
                                     this.repair(p_git.clone(), n_git.clone(), cx)
                                 },
                             )),
+                        )
+                    })
+                    .when(is_repo && s.commits == 0 && !p.missing, |this| {
+                        let p_fc = path_str.clone();
+                        let n_fc = name_str.clone();
+                        this.child(
+                            action_plain("first-commit", "Make first commit").on_click(
+                                cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                    this.first_commit(p_fc.clone(), n_fc.clone(), cx)
+                                }),
+                            ),
                         )
                     });
 
@@ -2500,47 +2666,63 @@ impl Render for ProjMapApp {
                     .child(div().flex().flex_1().min_w_0().child(files_card));
 
                 // Actions.
-                let p_chat = path_str.clone();
-                let p_term = path_str.clone();
-                let p_open = path_str.clone();
-                let p_copy = path_str.clone();
-                let gh_url = s.github.clone();
-                let gh_btn = if gh_url.is_empty() {
-                    action_disabled("open-github", "Open GitHub")
+                let actions = if p.missing {
+                    let rp = path_str.clone();
+                    let rn = name_str.clone();
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            action_plain("missing-remove-top", "Remove from map").on_click(
+                                cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                    this.remove_from_map(rp.clone(), rn.clone(), cx)
+                                }),
+                            ),
+                        )
                 } else {
-                    action_plain("open-github", "Open GitHub").on_click(cx.listener(
-                        move |this, _: &ClickEvent, _w, cx| this.open_link(gh_url.clone(), cx),
-                    ))
+                    let p_chat = path_str.clone();
+                    let p_term = path_str.clone();
+                    let p_open = path_str.clone();
+                    let p_copy = path_str.clone();
+                    let gh_url = s.github.clone();
+                    let gh_btn = if gh_url.is_empty() {
+                        action_disabled("open-github", "Open GitHub")
+                    } else {
+                        action_plain("open-github", "Open GitHub").on_click(cx.listener(
+                            move |this, _: &ClickEvent, _w, cx| this.open_link(gh_url.clone(), cx),
+                        ))
+                    };
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            action_primary("new-chat", "New Freebuff chat").on_click(
+                                cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                    this.launch_chat(p_chat.clone(), cx)
+                                }),
+                            ),
+                        )
+                        .child(
+                            action_plain("open-term", "Terminal here").on_click(cx.listener(
+                                move |this, _: &ClickEvent, _w, cx| {
+                                    this.launch_terminal(p_term.clone(), cx)
+                                },
+                            )),
+                        )
+                        .child(
+                            action_plain("open-folder", "Open folder").on_click(cx.listener(
+                                move |this, _: &ClickEvent, _w, cx| this.open_link(p_open.clone(), cx),
+                            )),
+                        )
+                        .child(
+                            action_plain("copy-path", "Copy path").on_click(cx.listener(
+                                move |this, _: &ClickEvent, _w, cx| this.copy_path(p_copy.clone(), cx),
+                            )),
+                        )
+                        .child(gh_btn)
                 };
-                let actions = div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        action_primary("new-chat", "New Freebuff chat").on_click(cx.listener(
-                            move |this, _: &ClickEvent, _w, cx| {
-                                this.launch_chat(p_chat.clone(), cx)
-                            },
-                        )),
-                    )
-                    .child(
-                        action_plain("open-term", "Terminal here").on_click(cx.listener(
-                            move |this, _: &ClickEvent, _w, cx| {
-                                this.launch_terminal(p_term.clone(), cx)
-                            },
-                        )),
-                    )
-                    .child(
-                        action_plain("open-folder", "Open folder").on_click(cx.listener(
-                            move |this, _: &ClickEvent, _w, cx| this.open_link(p_open.clone(), cx),
-                        )),
-                    )
-                    .child(
-                        action_plain("copy-path", "Copy path").on_click(cx.listener(
-                            move |this, _: &ClickEvent, _w, cx| this.copy_path(p_copy.clone(), cx),
-                        )),
-                    )
-                    .child(gh_btn);
 
                 // Fun line.
                 let fun = div()
@@ -2591,6 +2773,20 @@ impl Render for ProjMapApp {
                         )
                         .child(header),
                 );
+                if p.missing {
+                    detail = detail.child(
+                        card()
+                            .flex_none()
+                            .border_color(rgb(RED))
+                            .child(label_dot(RED, "FOLDER MISSING"))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(TEXT))
+                                    .child("This folder is not on disk right now. The map keeps its entry. Bring the folder back and press Ctrl+R, or use Remove from map above."),
+                            ),
+                    );
+                }
                 detail = detail
                     .child(tiles.flex_none())
                     .child(charts_row.flex_none())
@@ -2699,9 +2895,9 @@ impl Render for ProjMapApp {
                                         .text_xs()
                                         .text_color(rgb(DIM))
                                         .child(format!(
-                                            "{} files · {} commits",
-                                            human_count(total_files),
-                                            human_count(total_commits)
+                                            "{} · {}",
+                                            count_word(total_files, "file"),
+                                            count_word(total_commits, "commit")
                                         )),
                                 ),
                         ),
@@ -2739,7 +2935,7 @@ impl Render for ProjMapApp {
                 .child(stat_tile(
                     "ov-size",
                     human_bytes(total_bytes),
-                    format!("{} files", human_count(total_files)),
+                    count_word(total_files, "file"),
                     "TOTAL SIZE",
                     PURPLE,
                 ));
@@ -2918,7 +3114,23 @@ impl Render for ProjMapApp {
                                                 .child(short),
                                         ),
                                 )
-                                .child(donut(46.0, 7.0, parts)),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap_1()
+                                        .flex_none()
+                                        .child(donut(46.0, 7.0, parts))
+                                        .child(
+                                            div()
+                                                .font_family(MONO_FONT)
+                                                .text_xs()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(hc))
+                                                .child(format!("{}%", st.health)),
+                                        ),
+                                ),
                         )
                         .child(
                             div()
@@ -2965,35 +3177,18 @@ impl Render for ProjMapApp {
                         .child(mini_activity(&st, 26.))
                         .child(
                             div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .font_family(MONO_FONT)
-                                        .text_xs()
-                                        .text_color(rgb(DIM))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(format!(
-                                            "{} files · {} lines · {} commits",
-                                            human_count(st.files),
-                                            human_count(st.lines),
-                                            human_count(st.commits)
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(MONO_FONT)
-                                        .text_xs()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(rgb(hc))
-                                        .flex_none()
-                                        .child(format!("{}%", st.health)),
-                                ),
+                                .font_family(MONO_FONT)
+                                .text_xs()
+                                .text_color(rgb(DIM))
+                                .w_full()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!(
+                                    "{} · {} · {}",
+                                    count_word(st.files, "file"),
+                                    count_word(st.lines, "line"),
+                                    count_word(st.commits, "commit")
+                                )),
                         ),
                 );
             }
@@ -3102,67 +3297,93 @@ impl Render for ProjMapApp {
                     let open_path = d.path.clone();
                     let chat_path = d.path.clone();
                     let copy_path = d.path.clone();
+                    let add_map_path = d.path.clone();
+                    let add_map_name = d.name.clone();
                     rows = rows.child(
                         div()
                             .id(("desk-row", idx))
                             .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_3()
+                            .flex_col()
+                            .gap_2()
                             .px_3()
                             .py_2()
                             .rounded_md()
                             .bg(rgb(SIDEBAR))
                             .child(
                                 div()
-                                    .w(px(180.))
-                                    .flex_none()
-                                    .truncate()
-                                    .text_sm()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(TEXT))
-                                    .child(d.name.clone()),
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .w(px(170.))
+                                            .flex_none()
+                                            .truncate()
+                                            .text_sm()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(TEXT))
+                                            .child(d.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(MONO_FONT)
+                                            .text_xs()
+                                            .text_color(rgb(DIM))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(short_path(&d.path)),
+                                    )
+                                    .when(!size_text.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .font_family(MONO_FONT)
+                                                .text_xs()
+                                                .text_color(rgb(PURPLE))
+                                                .flex_none()
+                                                .child(size_text),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
-                                    .font_family(MONO_FONT)
-                                    .text_xs()
-                                    .text_color(rgb(DIM))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(short_path(&d.path)),
-                            )
-                            .when(!size_text.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .font_family(MONO_FONT)
-                                        .text_xs()
-                                        .text_color(rgb(PURPLE))
-                                        .flex_none()
-                                        .child(size_text),
-                                )
-                            })
-                            .child(
-                                action_plain("desk-open", "Open folder").on_click(
-                                    cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                                        this.open_link(open_path.clone(), cx)
-                                    }),
-                                ),
-                            )
-                            .child(
-                                action_plain("desk-copy", "Copy path").on_click(
-                                    cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                                        this.copy_path(copy_path.clone(), cx)
-                                    }),
-                                ),
-                            )
-                            .child(
-                                action_plain("desk-chat", "New chat").on_click(
-                                    cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                                        this.launch_chat(chat_path.clone(), cx)
-                                    }),
-                                ),
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        action_plain(("desk-open", idx), "Open folder").on_click(
+                                            cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                                this.open_link(open_path.clone(), cx)
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        action_plain(("desk-copy", idx), "Copy path").on_click(
+                                            cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                                this.copy_path(copy_path.clone(), cx)
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        action_plain(("desk-chat", idx), "New chat").on_click(
+                                            cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                                this.launch_chat(chat_path.clone(), cx)
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        action_plain(("desk-add", idx), "Add to map").on_click(
+                                            cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                                this.add_desk_to_map(
+                                                    add_map_path.clone(),
+                                                    add_map_name.clone(),
+                                                    cx,
+                                                )
+                                            }),
+                                        ),
+                                    ),
                             ),
                     );
                 }
@@ -3225,7 +3446,7 @@ impl Render for ProjMapApp {
                         .pt_1()
                         .text_xs()
                         .text_color(rgb(DIM))
-                        .child("Read from ~/.config/freebuff-desktop/state.json (with state.json.bak as fallback). ProjMap never moves these folders and does not add them to your map. Use Add existing folder if you want one on the map. Show sizes walks local folders without opening files."),
+                        .child("Read from ~/.config/freebuff-desktop/state.json (with state.json.bak as fallback). ProjMap never moves these folders and never adds them to your map unless you press Add to map. Show sizes walks local folders without opening files."),
                 );
                 detail = detail.child(
                     card()

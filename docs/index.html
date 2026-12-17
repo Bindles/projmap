@@ -40,7 +40,7 @@
         what needs you, and the next step. One folder = one project = one git repo.
         The map lives in your projects folder, not in any account.</p>
       <div class="cta">
-        <a class="btn primary" href="https://github.com/Bindles/projmap/releases/latest">Download v0.2.0</a>
+        <a class="btn primary" href="https://github.com/Bindles/projmap/releases/latest">Download v1.0.0</a>
         <a class="btn" href="https://github.com/Bindles/projmap">Read the code</a>
         <a class="btn" href="blog/why-projmap.html">Read the blog</a>
       </div>
@@ -135,11 +135,11 @@
     <div class="wrap">
       <p class="eyebrow">Real screens</p>
       <h2>Built, not just drawn</h2>
-      <p class="sub">Real screenshots from the app: the card home with the Freebuff Desktop list, a project page, and Quick jump.</p>
+      <p class="sub">Real screenshots from the app: the card home with the Freebuff Desktop list, a project page, Quick jump, and the shortcut help panel.</p>
       <div class="shots">
         <figure>
           <img src="screenshots/home.png" alt="ProjMap home with project cards and the Freebuff Desktop list" loading="lazy">
-          <figcaption>Card home · 37 Freebuff Desktop projects found (7 local · 30 cloud)</figcaption>
+          <figcaption>Card home · 37 Freebuff Desktop projects, each local row has Add to map</figcaption>
         </figure>
         <figure>
           <img src="screenshots/project.png" alt="ProjMap project page with health ring, stat tiles, language donut and activity chart" loading="lazy">
@@ -148,6 +148,10 @@
         <figure>
           <img src="screenshots/quick-jump.png" alt="ProjMap Quick jump palette" loading="lazy">
           <figcaption>Quick jump · fuzzy match, frecency first</figcaption>
+        </figure>
+        <figure>
+          <img src="screenshots/help.png" alt="ProjMap keyboard shortcuts help panel" loading="lazy">
+          <figcaption>Shortcut help · press <code>?</code> on any screen</figcaption>
         </figure>
       </div>
     </div>
@@ -169,7 +173,7 @@
         </div>
         <div class="feature">
           <h3><span class="dot" style="background:var(--orange)"></span>One-key structure</h3>
-          <p>New project makes folder, git repo, README, AGENTS rules, TODO and first commit. Fix structure fills gaps and never overwrites.</p>
+          <p>New project makes folder, git repo, README, AGENTS rules, TODO and first commit. Fix structure fills gaps and never overwrites, and a repo with no commits gets a one-click <em>Make first commit</em>.</p>
         </div>
         <div class="feature">
           <h3><span class="dot" style="background:var(--purple)"></span>Language donut</h3>
@@ -177,7 +181,7 @@
         </div>
         <div class="feature">
           <h3><span class="dot" style="background:var(--yellow)"></span>Add existing folder</h3>
-          <p>Link a folder from outside <code>~/Projects</code> into the map with <code>Ctrl+O</code>. Nothing is moved, copied or changed.</p>
+          <p>Link a folder from outside <code>~/Projects</code> with <code>Ctrl+O</code>, or press <em>Add to map</em> on a Freebuff Desktop row. Nothing is moved, copied or changed. If a folder is gone, <em>Remove from map</em> drops only the map entry.</p>
         </div>
         <div class="feature">
           <h3><span class="dot" style="background:var(--pink)"></span>Freebuff lock tool</h3>
@@ -198,10 +202,11 @@
             The folder name is a UUID, not the project name.</p>
           <p>ProjMap reads <code>state.json</code> (names and paths only, with
             <code>state.json.bak</code> as fallback) and shows every project in a
-            read-only section. Local folders get Open folder, Copy path, New chat and
+            section. Local folders get Open folder, Copy path, New chat, Add to map and
             optional <em>Show sizes</em>; cloud projects show as a compact list. It also
             scans <code>local-projects/</code> so a broken index never hides a folder.
-            It never moves them and never adds them to your map without asking.</p>
+            It never moves them. Add to map only links the folder in your map file with its
+            real project name, and only when you click it.</p>
           <p><a href="blog/freebuff-desktop-projects.html">Read the full guide →</a></p>
         </div>
         <div class="code">~/.config/freebuff-desktop/
@@ -234,6 +239,7 @@
           <tr><td><code>Ctrl+Shift+U</code></td><td>Hidden Freebuff lock tool</td></tr>
           <tr><td><code>Enter</code></td><td>Create / add / open</td></tr>
           <tr><td><code>Esc</code></td><td>Cancel, clear, go back</td></tr>
+          <tr><td><code>?</code></td><td>Show keyboard shortcuts</td></tr>
         </table>
       </div>
       <div class="note" style="margin-top:24px">
@@ -247,7 +253,7 @@
 
 <footer>
   <div class="wrap">
-    <div>ProjMap v0.2.0 · Rust + GPUI · built for a calm projects folder.</div>
+    <div>ProjMap v1.0.0 · Rust + GPUI · built for a calm projects folder.</div>
     <div><a href="https://github.com/Bindles/projmap">GitHub</a> · <a href="blog/">Blog</a> · <a href="https://github.com/Bindles/projmap/blob/main/NOTES.md">Dev notes</a></div>
   </div>
 </footer>

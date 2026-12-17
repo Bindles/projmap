@@ -201,7 +201,7 @@ h3 { font-size: 18px; margin: 26px 0 8px; }
 .pcard .next::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--green); flex: none; }
 .pcard .next.warn::before { background: var(--yellow); }
 
-.shots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.shots { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
 .shots figure { margin: 0; }
 .shots img {
   display: block;

@@ -29,10 +29,14 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   by frecency (how often and how recently you opened each one), like `z`.
   Visit counts and last-opened times are saved in the map file. Names with
   spaces work here too.
+- **Keyboard help**: press `?` or click Keyboard shortcuts in the sidebar
+  to open a shortcut panel. Esc or `?` closes it.
 - **Project page**: health ring and rank, stat tiles, language donut,
   14-day activity bars, setup file checks, TODO progress, history and
   GitHub, recent commits, largest files, buttons to open a Freebuff chat,
-  terminal, folder, GitHub or copy the path.
+  terminal, folder, GitHub or copy the path. A repo with no commits gets a
+  Make first commit button. A folder that is missing shows a banner and a
+  Remove from map button.
 - **Create a project** with one name (`Ctrl+N`): folder, `git init`,
   `README.md`, `AGENTS.md`, `TODO.md`, first commit. A celebration banner
   confirms it.
@@ -42,14 +46,18 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
 - **Fix structure / Make a git repo**: adds missing setup files without
   overwriting anything. On a folder with no git, it runs `git init` and
   makes a first commit of `README.md`, `AGENTS.md` and `TODO.md` only.
+- **Make first commit**: for a git repo with zero commits, stages only the
+  existing `README.md`, `AGENTS.md` and `TODO.md` and makes the "Initial
+  commit". It never stages other files.
 - **From Freebuff Desktop (read-only)**: shows every project found in
   `~/.config/freebuff-desktop/state.json` (with `state.json.bak` as a
-  fallback). Local folders have Open folder, Copy path and New chat buttons,
-  plus optional disk sizes under "Show sizes". Cloud projects (code on
-  codebuff.com) show as a compact list. It also scans `local-projects/` so a
-  broken index never hides a folder. ProjMap never moves these folders and
-  does not add them to your map. The section is hidden when no project is
-  found.
+  fallback). Local folders show name, full path and buttons for Open folder,
+  Copy path, New chat and Add to map, plus optional disk sizes under "Show
+  sizes". Add to map links the folder in the map file with its real Freebuff
+  name and changes nothing on disk. Cloud projects (code on codebuff.com)
+  show as a compact list. It also scans `local-projects/` so a broken index
+  never hides a folder. ProjMap never moves these folders or adds them
+  unasked. The section is hidden when no project is found.
 - **Hidden lock tool**: open a project and press `Ctrl+Shift+U`. It shows
   `.freebuff/project-id` if present and can strip it, so the folder is not
   tied to an old Freebuff Desktop account. It removes only that id file
@@ -59,7 +67,8 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   and last-opened times. It lives in the projects root, not in any tool or
   account config. Saves are atomic and keep a `.projmap.json.bak` backup.
   Entries whose folder is missing stay in the map as "Folder missing" and
-  return when the folder is back. The app finds every visible project folder
+  return when the folder is back. Remove from map drops only the map entry;
+  the folder on disk is never touched. The app finds every visible project folder
   on disk: marker folders (`.git`, `Cargo.toml`, `package.json`,
   `README.md`, ...), plain folders with files, nested project folders inside
   grouping folders, and empty folders.
@@ -98,6 +107,7 @@ the full list and developer notes, and the blog post
 | `Enter` | Create / add / open |
 | `↑` `↓` | Move in quick jump |
 | `Esc` | Cancel, clear search, go back |
+| `?` | Show keyboard shortcuts |
 
 ## How the health score works
 
@@ -164,8 +174,8 @@ config or the Freebuff Desktop folders.
 
 - `src/main.rs` — all GPUI UI, state, key handling, panels, cards, charts.
 - `src/projects.rs` — map file, disk sync, create, add existing, structure
-  fix, git info, frecency touch, Freebuff lock helpers, Freebuff Desktop
-  state reader.
+  fix, first commit, remove from map, git info, frecency touch, Freebuff lock
+  helpers, Freebuff Desktop state reader.
 - `src/stats.rs` — file/language scan, activity, commits, TODO counts,
   health score, disk size walk, formatting helpers.
 - `docs/` — the static website, blog and screenshots (published with GitHub Pages).
@@ -179,11 +189,11 @@ MIT. See [LICENSE](LICENSE).
 
 ## Limits and notes
 
-- The GUI was checked on screen at 1040x860 and in a wide tiled window on
-  Wayland (screenshots in `docs/screenshots/`). Other sizes or themes still
-  need a human look.
-- The hidden lock tool has not been run on a real project yet (only on temp
-  folders in tests). Test it on a folder you are happy to change.
+- The GUI was checked on screen at 1240x1100 and 1040x860 on Wayland
+  (screenshots in `docs/screenshots/`: home, project, quick-jump, help).
+  Other sizes or themes still need a human look.
+- The hidden lock tool was tested on temp folders only. Test it on a folder
+  you are happy to change.
 - `~/Work` and `~/Deebuff` are never scanned, moved or added to the map.
 - Freebuff Desktop cloud projects are listed nowhere in the map on
   purpose: their code is not on this machine.

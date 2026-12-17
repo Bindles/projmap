@@ -195,7 +195,20 @@ pub fn git_info(path: &Path) -> GitInfo {
             log.lines()
                 .last()
                 .and_then(|line| line.split_once('\t'))
-                .map(|(_, msg)| msg.trim().to_string())
+                .map(|(_, msg)| {
+                    let msg = msg.trim();
+                    for op in [
+                        "commit (initial): ",
+                        "commit (amend): ",
+                        "commit (merge): ",
+                        "commit: ",
+                    ] {
+                        if let Some(rest) = msg.strip_prefix(op) {
+                            return rest.to_string();
+                        }
+                    }
+                    msg.to_string()
+                })
         })
         .unwrap_or_default();
     GitInfo {
@@ -341,6 +354,39 @@ pub fn ensure_structure(path: &Path, name: &str) -> Result<Vec<String>, String> 
         let _ = run_git(path, &["commit", "-q", "-m", msg]);
     }
     Ok(added)
+}
+
+/// Make the first commit for a repo that has no commits yet. Stages only the
+/// setup files that exist (README.md, AGENTS.md, TODO.md) and leaves every
+/// other file in the folder untouched.
+pub fn make_first_commit(path: &Path) -> Result<String, String> {
+    if !path.join(".git").exists() {
+        return Err("Not a git repo yet. Use Fix structure first.".into());
+    }
+    let has_commits = run_git(path, &["rev-list", "--count", "HEAD"])
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|n| n > 0)
+        .unwrap_or(false);
+    if has_commits {
+        return Ok("This repo already has commits.".into());
+    }
+    let files: Vec<&str> = ["README.md", "AGENTS.md", "TODO.md"]
+        .into_iter()
+        .filter(|f| path.join(f).is_file())
+        .collect();
+    if files.is_empty() {
+        return Err(
+            "No README.md, AGENTS.md or TODO.md to commit. Use Fix structure first.".into(),
+        );
+    }
+    let mut add_args = vec!["add"];
+    add_args.extend(files.iter().copied());
+    run_git(path, &add_args)?;
+    match run_git(path, &["commit", "-q", "-m", "Initial commit"]) {
+        Ok(_) => Ok("Initial commit made.".into()),
+        Err(e) => Err(format!("Git could not make the commit: {e}")),
+    }
 }
 
 const PROJECT_MARKERS: &[&str] = &[
@@ -620,6 +666,16 @@ impl Registry {
 
     /// Link an existing folder into the map without moving or changing it.
     pub fn add_existing(&mut self, raw: &str) -> Result<Project, String> {
+        self.add_existing_named(raw, None)
+    }
+
+    /// Like `add_existing`, but uses `preferred_name` when given (for Freebuff
+    /// Desktop folders whose path ends in an id).
+    pub fn add_existing_named(
+        &mut self,
+        raw: &str,
+        preferred_name: Option<&str>,
+    ) -> Result<Project, String> {
         let raw = raw.trim();
         if raw.is_empty() {
             return Err("Type a folder path.".into());
@@ -646,12 +702,17 @@ impl Registry {
         if let Some(p) = self.projects.iter().find(|p| p.path == path_str) {
             return Ok(p.clone());
         }
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
+        let name = preferred_name
+            .map(str::trim)
             .filter(|n| !n.is_empty())
-            .unwrap_or("project")
-            .to_string();
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or("project")
+                    .to_string()
+            });
         let project = Project {
             name,
             path: path_str,
@@ -664,6 +725,19 @@ impl Registry {
         self.projects.sort_by_key(|a| a.name.to_lowercase());
         self.save();
         Ok(project)
+    }
+
+    /// Remove an entry from the map (for a folder that is gone). The folder
+    /// on disk is never touched.
+    pub fn remove_project(&mut self, path: &str) -> bool {
+        let before = self.projects.len();
+        self.projects.retain(|p| p.path != path);
+        if self.projects.len() != before {
+            self.save();
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -1082,6 +1156,54 @@ mod tests {
             .projects
             .iter()
             .any(|q| q.name == "keeper" && q.path == p.path));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn first_commit_works_on_a_repo_with_no_commits() {
+        let root = temp_root("first-commit");
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q"]).unwrap();
+        run_git(&root, &["config", "user.email", "test@example.com"]).unwrap();
+        run_git(&root, &["config", "user.name", "Test"]).unwrap();
+        fs::write(root.join("README.md"), "# hi\n").unwrap();
+        fs::write(root.join("notes.txt"), "keep me\n").unwrap();
+        // A plain folder is not a repo yet.
+        let plain = temp_root("first-commit-plain");
+        fs::create_dir_all(&plain).unwrap();
+        assert!(make_first_commit(&plain).is_err());
+        let _ = fs::remove_dir_all(&plain);
+        assert_eq!(make_first_commit(&root).unwrap(), "Initial commit made.");
+        let info = git_info(&root);
+        assert!(info.is_repo);
+        assert!(info.last_commit.contains("Initial commit"));
+        // Only setup files are committed; other files stay untouched.
+        let staged = run_git(&root, &["show", "--name-only", "--pretty=format:"]).unwrap();
+        assert!(staged.contains("README.md"));
+        assert!(!staged.contains("notes.txt"));
+        assert_eq!(
+            make_first_commit(&root).unwrap(),
+            "This repo already has commits."
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remove_project_drops_missing_entry_and_keeps_folder() {
+        let root = temp_root("remove-map");
+        let mut reg = Registry::load_from(root.clone());
+        let p = reg.create_project("gone").unwrap();
+        let moved = temp_root("gone-moved");
+        fs::rename(&p.path, &moved).unwrap();
+        let mut again = Registry::load_from(root.clone());
+        assert_eq!(again.projects.len(), 1);
+        assert!(again.projects[0].missing);
+        assert!(again.remove_project(&p.path));
+        assert!(!again.remove_project(&p.path));
+        let reloaded = Registry::load_from(root.clone());
+        assert!(reloaded.projects.is_empty());
+        assert!(moved.is_dir());
+        let _ = fs::remove_dir_all(&moved);
         let _ = fs::remove_dir_all(&root);
     }
 
