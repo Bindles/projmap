@@ -14,6 +14,14 @@ one folder = one project = one git repo.
 - Shows the git branch, last commit and GitHub link (read from `git remote origin`).
 - Checks the structure (`README.md`, `AGENTS.md`, `TODO.md`, `.git`)
   and can add the missing files without overwriting existing ones.
+- Dashboard for the selected project:
+  - Health score ring and rank (BABY STEPS -> LEGEND).
+  - Stat tiles: files, lines, commits, disk size.
+  - Language mix donut chart with a colored legend.
+  - 14-day commit activity bar chart and best streak.
+  - TODO progress bar (done vs open tasks in `TODO.md`).
+  - A fun status line per project.
+- Stats skip `.git`, `target`, `node_modules`, build folders and binary files.
 - Buttons: New Freebuff chat (`foot` + `freebuff` in the folder),
   Terminal here, Open folder, Open GitHub.
 - Shortcuts: `Ctrl+N` new project, `Ctrl+R` refresh from disk,
