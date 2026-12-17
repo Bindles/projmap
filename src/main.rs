@@ -9,12 +9,13 @@ use gpui::prelude::*;
 use gpui::*;
 use gpui_platform::application;
 use projects::{
-    checks, ensure_structure, freebuff_local_projects, freebuff_lock, freebuff_state_path,
-    git_info, strip_freebuff_lock, FreebuffLocal, Registry,
+    ensure_structure, freebuff_lock, freebuff_projects, freebuff_state_path,
+    strip_freebuff_lock, FreebuffProject, Registry,
 };
 use stats::{
-    dir_size, fun_line, human_bytes, human_count, lang_color, merge_languages, now_secs,
-    project_stats, rank_color, relative_time, LangSlice, ProjectStats,
+    empty_project_stats, fun_line, human_bytes, human_count, lang_color, measure_dirs_many,
+    merge_languages, now_secs, project_stats, project_stats_many, rank_color, relative_time,
+    LangSlice, ProjectStats,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -138,13 +139,12 @@ fn frecent_score(p: &projects::Project, now: u64) -> f64 {
     p.visits as f64 * 3.0 + recency
 }
 
-fn fuzzy_match(query: &str, text: &str) -> bool {
-    let q: Vec<char> = query.to_lowercase().chars().collect();
+fn fuzzy_match_chars(q: &[char], text_lower: &str) -> bool {
     if q.is_empty() {
         return true;
     }
     let mut qi = 0;
-    for c in text.chars().flat_map(|c| c.to_lowercase()) {
+    for c in text_lower.chars() {
         if qi < q.len() && c == q[qi] {
             qi += 1;
         }
@@ -262,10 +262,107 @@ fn action_disabled(id: &'static str, text: &'static str) -> Stateful<Div> {
         .child(text)
 }
 
+fn side_button(
+    id: &'static str,
+    text: &'static str,
+    hint: &'static str,
+    primary: bool,
+) -> Stateful<Div> {
+    let base = div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .text_sm()
+        .cursor_pointer();
+    let base = if primary {
+        base.bg(rgb(ACCENT))
+            .text_color(rgb(BG))
+            .font_weight(FontWeight::BOLD)
+            .hover(|s| s.bg(rgb(ACCENT_HOVER)))
+            .active(|s| s.opacity(0.82))
+    } else {
+        base.bg(rgb(BG))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .text_color(rgb(TEXT))
+            .hover(|s| s.border_color(rgb(ACCENT)).bg(rgb(HOVER)))
+            .active(|s| s.opacity(0.82))
+    };
+    base.child(text).child(
+        div()
+            .font_family(MONO_FONT)
+            .text_xs()
+            .text_color(if primary {
+                rgb(BG).alpha(0.7)
+            } else {
+                rgb(DIM)
+            })
+            .child(hint),
+    )
+}
+
+/// Full-screen dim layer behind a dialog.
+fn modal_backdrop() -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgb(0x05060a).alpha(0.72))
+        .occlude()
+}
+
+/// Centered dialog card.
+fn modal_panel(width: f32, border: u32) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .w(px(width))
+        .p_5()
+        .rounded_lg()
+        .bg(rgb(CARD))
+        .border_1()
+        .border_color(rgb(border))
+        .shadow_2xl()
+}
+
+fn modal_title(title: &'static str, hint: &'static str) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .text_lg()
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(TEXT))
+                .child(title),
+        )
+        .child(
+            div()
+                .font_family(MONO_FONT)
+                .text_xs()
+                .text_color(rgb(DIM))
+                .flex_none()
+                .child(hint),
+        )
+}
+
 fn card() -> Div {
     div()
         .flex()
         .flex_col()
+        .flex_none()
+        .w_full()
         .gap_3()
         .p_4()
         .rounded_lg()
@@ -288,16 +385,16 @@ fn stat_tile(
         .gap_1()
         .flex_1()
         .min_w_0()
-        .p_4()
+        .p_3()
         .rounded_lg()
         .bg(rgb(CARD))
         .border_1()
         .border_color(rgb(BORDER))
         .hover(|s| s.border_color(rgb(color)).bg(rgb(CARD_HI)))
-        .child(div().w(px(24.)).h(px(3.)).rounded_full().bg(rgb(color)))
+        .child(div().w(px(20.)).h(px(3.)).rounded_full().bg(rgb(color)))
         .child(
             div()
-                .text_2xl()
+                .text_xl()
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(TEXT))
                 .truncate()
@@ -626,7 +723,7 @@ struct ProjMapApp {
     unlock: bool,
     adding: bool,
     add_path: String,
-    desk: Vec<FreebuffLocal>,
+    desk: Vec<FreebuffProject>,
     desk_sizes: HashMap<String, u64>,
     celebrate: Option<String>,
     focus_handle: FocusHandle,
@@ -637,10 +734,8 @@ struct ProjMapApp {
 impl ProjMapApp {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let registry = Registry::load();
-        let mut stats = HashMap::new();
-        for p in &registry.projects {
-            stats.insert(p.path.clone(), project_stats(Path::new(&p.path)));
-        }
+        let paths: Vec<String> = registry.projects.iter().map(|p| p.path.clone()).collect();
+        let stats = project_stats_many(&paths);
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         Self {
@@ -659,7 +754,7 @@ impl ProjMapApp {
             unlock: false,
             adding: false,
             add_path: String::new(),
-            desk: freebuff_local_projects(&freebuff_state_path()),
+            desk: freebuff_projects(&freebuff_state_path()),
             desk_sizes: HashMap::new(),
             celebrate: None,
             focus_handle,
@@ -680,95 +775,79 @@ impl ProjMapApp {
     }
 
     fn recompute_stats(&mut self) {
-        self.stats.clear();
-        for p in &self.registry.projects {
-            self.stats
-                .insert(p.path.clone(), project_stats(Path::new(&p.path)));
-        }
+        let paths: Vec<String> = self.registry.projects.iter().map(|p| p.path.clone()).collect();
+        self.stats = project_stats_many(&paths);
     }
 
     fn empty_stats() -> ProjectStats {
-        ProjectStats {
-            files: 0,
-            dirs: 0,
-            bytes: 0,
-            lines: 0,
-            languages: vec![],
-            commits: 0,
-            dirty: false,
-            activity: vec![],
-            recent_commits: 0,
-            todo_done: 0,
-            todo_open: 0,
-            health: 0,
-            rank: "",
-            is_repo: false,
-            branches: 0,
-            born_ts: 0,
-            recent_log: vec![],
-            largest_files: vec![],
-            all_ok: false,
-            has_github: false,
-        }
+        empty_project_stats()
     }
 
     fn visible_projects(&self) -> Vec<projects::Project> {
-        let q = self.query.trim().to_lowercase();
+        let q: Vec<char> = self.query.trim().to_lowercase().chars().collect();
         let empty = Self::empty_stats();
-        let mut list: Vec<projects::Project> = self
+        let mut list: Vec<(projects::Project, String)> = self
             .registry
             .projects
             .iter()
-            .filter(|p| q.is_empty() || fuzzy_match(&q, &p.name))
-            .filter(|p| {
+            .filter_map(|p| {
                 let st = self.stats.get(&p.path).unwrap_or(&empty);
-                matches_view(self.view, st)
+                if !matches_view(self.view, st) {
+                    return None;
+                }
+                let lower = p.name.to_lowercase();
+                if !q.is_empty() && !fuzzy_match_chars(&q, &lower) {
+                    return None;
+                }
+                Some((p.clone(), lower))
             })
-            .cloned()
             .collect();
+        let now = now_secs();
         match self.sort {
-            SortMode::Name => {
-                list.sort_by_key(|a| a.name.to_lowercase())
-            }
+            SortMode::Name => list.sort_by(|a, b| a.1.cmp(&b.1)),
             SortMode::Health => list.sort_by(|a, b| {
-                let ha = self.stats.get(&a.path).map(|s| s.health).unwrap_or(0);
-                let hb = self.stats.get(&b.path).map(|s| s.health).unwrap_or(0);
-                hb.cmp(&ha)
-                    .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                let ha = self.stats.get(&a.0.path).map(|s| s.health).unwrap_or(0);
+                let hb = self.stats.get(&b.0.path).map(|s| s.health).unwrap_or(0);
+                hb.cmp(&ha).then(a.1.cmp(&b.1))
             }),
-            SortMode::Recent => {
-                let now = now_secs();
-                list.sort_by(|a, b| {
-                    let sa = frecent_score(a, now);
-                    let sb = frecent_score(b, now);
-                    sb.partial_cmp(&sa)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                })
-            }
+            SortMode::Recent => list.sort_by(|a, b| {
+                let sa = frecent_score(&a.0, now);
+                let sb = frecent_score(&b.0, now);
+                sb.partial_cmp(&sa)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(a.1.cmp(&b.1))
+            }),
         }
-        list
+        list.into_iter().map(|(p, _)| p).collect()
     }
 
     /// Quick jump results: fuzzy filter, then zoxide-like frecency order.
     fn palette_results(&self) -> Vec<projects::Project> {
         let now = now_secs();
-        let q = self.palette_query.trim().to_lowercase();
-        let mut list: Vec<projects::Project> = self
+        let q: Vec<char> = self.palette_query.trim().to_lowercase().chars().collect();
+        let mut list: Vec<(projects::Project, String)> = self
             .registry
             .projects
             .iter()
-            .filter(|p| q.is_empty() || fuzzy_match(&q, &p.name) || fuzzy_match(&q, &p.path))
-            .cloned()
+            .filter_map(|p| {
+                let name_lower = p.name.to_lowercase();
+                if !q.is_empty() {
+                    let path_lower = p.path.to_lowercase();
+                    if !fuzzy_match_chars(&q, &name_lower) && !fuzzy_match_chars(&q, &path_lower) {
+                        return None;
+                    }
+                }
+                Some((p.clone(), name_lower))
+            })
             .collect();
         list.sort_by(|a, b| {
-            let sa = frecent_score(a, now);
-            let sb = frecent_score(b, now);
+            let sa = frecent_score(&a.0, now);
+            let sb = frecent_score(&b.0, now);
             sb.partial_cmp(&sa)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then(a.1.cmp(&b.1))
         });
-        list
+        list.into_iter().map(|(p, _)| p).collect()
     }
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -963,16 +1042,19 @@ impl ProjMapApp {
             cx.notify();
             return;
         }
-        for d in &self.desk {
-            let (bytes, _complete) = dir_size(Path::new(&d.path), 250_000);
-            self.desk_sizes.insert(d.path.clone(), bytes);
-        }
+        let paths: Vec<String> = self
+            .desk
+            .iter()
+            .filter(|d| d.location == "local")
+            .map(|d| d.path.clone())
+            .collect();
+        self.desk_sizes = measure_dirs_many(&paths, 250_000);
         let total: u64 = self.desk_sizes.values().sum();
         self.set_status(
             format!(
                 "Measured {} Freebuff Desktop folder{} · {} total. Read-only.",
-                self.desk.len(),
-                if self.desk.len() == 1 { "" } else { "s" },
+                paths.len(),
+                if paths.len() == 1 { "" } else { "s" },
                 human_bytes(total)
             ),
             false,
@@ -1223,7 +1305,7 @@ impl ProjMapApp {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let root = self.registry.root.clone();
         self.registry = Registry::load_from(root);
-        self.desk = freebuff_local_projects(&freebuff_state_path());
+        self.desk = freebuff_projects(&freebuff_state_path());
         self.desk_sizes.clear();
         self.recompute_stats();
         if let Some(sel) = &self.selected {
@@ -1357,7 +1439,7 @@ impl Render for ProjMapApp {
         let mut sidebar = div()
             .flex()
             .flex_col()
-            .w(px(300.))
+            .w(px(280.))
             .h_full()
             .flex_none()
             .bg(rgb(SIDEBAR))
@@ -1401,84 +1483,9 @@ impl Render for ProjMapApp {
                             .child(format!("your projects · one map · {root_short}")),
                     ),
             )
-            .child(
-                div()
-                    .id("new-project-btn")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(rgb(ACCENT))
-                    .text_color(rgb(BG))
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(ACCENT_HOVER)))
-                    .active(|s| s.opacity(0.82))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.start_create(window, cx)
-                    }))
-                    .child("+ New Project"),
-            )
-            .child(
-                div()
-                    .id("add-folder-btn")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(rgb(BG))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .text_color(rgb(TEXT))
-                    .text_sm()
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(rgb(ACCENT)).bg(rgb(HOVER)))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.start_add(window, cx)
-                    }))
-                    .child("+ Add existing folder"),
-            )
-            .child(
-                div()
-                    .id("jump-btn")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(rgb(BG))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(rgb(ACCENT)).bg(rgb(HOVER)))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.open_palette(window, cx)
-                    }))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(DIM))
-                            .child("Quick jump…"),
-                    )
-                    .child(
-                        div()
-                            .font_family(MONO_FONT)
-                            .text_xs()
-                            .text_color(rgb(ACCENT))
-                            .child("Ctrl+K"),
-                    ),
-            )
             .child({
                 let search_text = if self.query.is_empty() && !self.searching {
-                    "Search cards…".to_string()
+                    "Search projects…".to_string()
                 } else {
                     format!(
                         "{}{}",
@@ -1501,6 +1508,7 @@ impl Render for ProjMapApp {
                     .border_1()
                     .border_color(rgb(if self.searching { ACCENT } else { BORDER }))
                     .cursor_pointer()
+                    .hover(|s| s.border_color(rgb(ACCENT)))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.start_search(window, cx)
                     }))
@@ -1517,9 +1525,35 @@ impl Render for ProjMapApp {
                             .text_xs()
                             .text_color(rgb(DIM))
                             .flex_none()
-                            .child(if self.query.is_empty() { "/" } else { "Esc" }),
+                            .child(if self.searching { "Esc" } else { "/" }),
                     )
-            });
+            })
+            .child(
+                side_button("new-project-btn", "+ New project", "Ctrl+N", true).on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.start_create(window, cx)
+                    }),
+                ),
+            )
+            .child(
+                side_button("add-folder-btn", "+ Add folder", "Ctrl+O", false).on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.start_add(window, cx)
+                    }),
+                ),
+            )
+            .child(
+                side_button("jump-btn", "Quick jump", "Ctrl+K", false).on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.open_palette(window, cx)
+                    }),
+                ),
+            )
+            .child(
+                div()
+                    .pt_1()
+                    .child(label("VIEWS")),
+            );
 
         // Human views instead of a folder tree.
         let views = [
@@ -1578,24 +1612,31 @@ impl Render for ProjMapApp {
                     ),
             );
         }
-        sidebar = sidebar.child(nav).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .pt_1()
-                .child(
-                    div()
-                        .id("refresh-btn")
-                        .text_xs()
-                        .text_color(rgb(DIM))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(rgb(ACCENT)))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.refresh(cx)))
-                        .child("Refresh from disk"),
-                )
-                .child(div().text_xs().text_color(rgb(DIM)).child("Ctrl+R")),
-        );
+        sidebar = sidebar
+            .child(nav)
+            .child(
+                div()
+                    .id("refresh-btn")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .py_2()
+                    .mt_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.refresh(cx)))
+                    .child(div().text_sm().text_color(rgb(DIM)).child("Refresh from disk"))
+                    .child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_xs()
+                            .text_color(rgb(DIM))
+                            .child("Ctrl+R"),
+                    ),
+            );
 
         sidebar = sidebar.child(div().flex_1()).child(
             div()
@@ -1628,13 +1669,7 @@ impl Render for ProjMapApp {
                     div()
                         .text_xs()
                         .text_color(rgb(DIM))
-                        .child("local file, not tied to an account"),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(DIM))
-                                                    .child("/ search · Ctrl+K jump · Ctrl+N new · Ctrl+O add · Ctrl+R refresh"),
+                        .child("Local file. Not tied to an account."),
                 ),
         );
 
@@ -1648,6 +1683,7 @@ impl Render for ProjMapApp {
             .bg(rgb(BG))
             .p_6()
             .gap_4();
+        let mut modal: Option<Div> = None;
 
         if self.creating {
             let input_line = if self.new_name.is_empty() {
@@ -1663,67 +1699,52 @@ impl Render for ProjMapApp {
                     .text_color(rgb(TEXT))
                     .child(format!("{}|", self.new_name))
             };
-            main = main.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_5()
-                    .rounded_lg()
-                    .bg(rgb(CARD))
-                    .border_1()
-                    .border_color(rgb(ACCENT))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT))
-                            .child("New project"),
-                    )
-                    .child(div().text_sm().text_color(rgb(DIM)).child(format!(
-                        "Creates {root_short}/<name> with git, README.md, AGENTS.md and TODO.md. The map file updates too."
-                    )))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(rgb(BG))
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_sm()
-                                    .text_color(rgb(DIM))
-                                    .flex_none()
-                                    .child(format!("{root_short} /")),
-                            )
-                            .child(input_line),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(action_primary("create-go", "Create (Enter)").on_click(
-                                cx.listener(|this, _: &ClickEvent, _w, cx| this.submit_create(cx)),
-                            ))
-                            .child(action_plain("create-cancel", "Cancel (Esc)").on_click(
-                                cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                    this.cancel_create(cx)
-                                }),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(DIM))
-                            .child("Allowed: letters, digits, '-', '_', '.'"),
-                    ),
-            );
+            let panel = modal_panel(520.0, ACCENT)
+                .child(modal_title("New project", "Enter create · Esc cancel"))
+                .child(div().text_sm().text_color(rgb(DIM)).child(format!(
+                    "Creates {root_short}/<name> with git, README.md, AGENTS.md and TODO.md. The map file updates too."
+                )))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(rgb(BG))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_sm()
+                                .text_color(rgb(DIM))
+                                .flex_none()
+                                .child(format!("{root_short} /")),
+                        )
+                        .child(input_line),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(action_primary("create-go", "Create").on_click(
+                            cx.listener(|this, _: &ClickEvent, _w, cx| this.submit_create(cx)),
+                        ))
+                        .child(action_plain("create-cancel", "Cancel").on_click(
+                            cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.cancel_create(cx)
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(DIM))
+                        .child("Allowed: letters, digits, '-', '_', '.'"),
+                );
+            modal = Some(modal_backdrop().child(panel));
         }
 
         if self.adding {
@@ -1740,60 +1761,45 @@ impl Render for ProjMapApp {
                     .text_color(rgb(TEXT))
                     .child(format!("{}|", self.add_path))
             };
-            main = main.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_5()
-                    .rounded_lg()
-                    .bg(rgb(CARD))
-                    .border_1()
-                    .border_color(rgb(ACCENT))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT))
-                            .child("Add existing folder"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(DIM))
-                            .child("Links a folder that already exists into the map. Nothing is moved, copied or changed."),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(rgb(BG))
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .child(input_line),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(action_primary("add-go", "Add to map (Enter)").on_click(
-                                cx.listener(|this, _: &ClickEvent, _w, cx| this.submit_add(cx)),
-                            ))
-                            .child(action_plain("add-cancel", "Cancel (Esc)").on_click(
-                                cx.listener(|this, _: &ClickEvent, _w, cx| this.cancel_add(cx)),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(DIM))
-                            .child("Use a full path, or ~/… for a folder in your home."),
-                    ),
-            );
+            let panel = modal_panel(520.0, ACCENT)
+                .child(modal_title("Add existing folder", "Enter add · Esc cancel"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(DIM))
+                        .child("Links a folder that already exists into the map. Nothing is moved, copied or changed."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(rgb(BG))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .child(input_line),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(action_primary("add-go", "Add to map").on_click(
+                            cx.listener(|this, _: &ClickEvent, _w, cx| this.submit_add(cx)),
+                        ))
+                        .child(action_plain("add-cancel", "Cancel").on_click(
+                            cx.listener(|this, _: &ClickEvent, _w, cx| this.cancel_add(cx)),
+                        )),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(DIM))
+                        .child("Use a full path, or ~/… for a folder in your home."),
+                );
+            modal = Some(modal_backdrop().child(panel));
         }
 
         if self.palette {
@@ -1878,61 +1884,39 @@ impl Render for ProjMapApp {
                         }),
                 );
             }
-            main = main.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_4()
-                    .rounded_lg()
-                    .bg(rgb(CARD))
-                    .border_1()
-                    .border_color(rgb(ACCENT))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(label_dot(ACCENT, "QUICK JUMP"))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(DIM))
-                                    .child("Enter open · ↑↓ pick · Esc close"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(rgb(BG))
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_sm()
-                                    .text_color(rgb(if self.palette_query.is_empty() {
-                                        DIM
-                                    } else {
-                                        TEXT
-                                    }))
-                                    .child(input_display),
-                            ),
-                    )
-                    .child(rows)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(DIM))
-                            .child("Sorted by how often and how recently you open each project."),
-                    ),
-            );
+            let panel = modal_panel(640.0, ACCENT)
+                .child(modal_title("Quick jump", "Enter open · ↑↓ pick · Esc close"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(rgb(BG))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_sm()
+                                .text_color(rgb(if self.palette_query.is_empty() {
+                                    DIM
+                                } else {
+                                    TEXT
+                                }))
+                                .child(input_display),
+                        ),
+                )
+                .child(rows)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(DIM))
+                        .child("Sorted by how often and how recently you open each project."),
+                );
+            modal = Some(modal_backdrop().child(panel));
         }
 
         if self.unlock {
@@ -1947,15 +1931,7 @@ impl Render for ProjMapApp {
                         ),
                         None => "No .freebuff/project-id found in this project. Nothing to strip.".into(),
                     };
-                    let mut panel = div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .p_5()
-                        .rounded_lg()
-                        .bg(rgb(CARD))
-                        .border_1()
-                        .border_color(rgb(YELLOW))
+                    let mut panel = modal_panel(600.0, YELLOW)
                         .child(
                             div()
                                 .flex()
@@ -2019,7 +1995,7 @@ impl Render for ProjMapApp {
                                 ),
                         );
                     }
-                    main = main.child(panel);
+                    modal = Some(modal_backdrop().child(panel));
                 }
             }
         }
@@ -2028,6 +2004,7 @@ impl Render for ProjMapApp {
             main = main.child(
                 div()
                     .flex()
+                    .flex_none()
                     .flex_row()
                     .items_center()
                     .gap_3()
@@ -2068,19 +2045,17 @@ impl Render for ProjMapApp {
             .min_h_0()
             .gap_4()
             .overflow_y_scroll();
+        let mut detail_top: Option<Div> = None;
 
         if let Some(sel) = selected.as_deref() {
             if let Some(p) = projects.iter().find(|p| p.path == sel) {
-                let path = Path::new(&p.path);
-                let info = git_info(path);
-                let chk = checks(path);
                 let path_str = p.path.clone();
                 let name_str = p.name.clone();
                 let s = self
                     .stats
                     .get(&path_str)
                     .cloned()
-                    .unwrap_or_else(|| project_stats(path));
+                    .unwrap_or_else(Self::empty_stats);
 
                 let health_color = rank_color(s.health);
                 let health_parts = vec![
@@ -2275,20 +2250,20 @@ impl Render for ProjMapApp {
                             .flex_wrap()
                             .gap_2()
                             .child(pill(
-                                format!("{} README.md", if chk.readme { "✓" } else { "✕" }),
-                                chk.readme,
+                                format!("{} README.md", if s.setup.readme { "✓" } else { "✕" }),
+                                s.setup.readme,
                             ))
                             .child(pill(
-                                format!("{} AGENTS.md", if chk.agents { "✓" } else { "✕" }),
-                                chk.agents,
+                                format!("{} AGENTS.md", if s.setup.agents { "✓" } else { "✕" }),
+                                s.setup.agents,
                             ))
                             .child(pill(
-                                format!("{} TODO.md", if chk.todo { "✓" } else { "✕" }),
-                                chk.todo,
+                                format!("{} TODO.md", if s.setup.todo { "✓" } else { "✕" }),
+                                s.setup.todo,
                             ))
                             .child(pill(
-                                format!("{} .git", if chk.git { "✓" } else { "✕" }),
-                                chk.git,
+                                format!("{} .git", if s.setup.git { "✓" } else { "✕" }),
+                                s.setup.git,
                             )),
                     )
                     .child(
@@ -2324,7 +2299,7 @@ impl Render for ProjMapApp {
                                 if todo_frac >= 1.0 { GREEN } else { ACCENT },
                             )),
                     );
-                if !chk.all_ok() {
+                if !s.all_ok {
                     let p_repair = path_str.clone();
                     let n_repair = name_str.clone();
                     structure_card = structure_card.child(
@@ -2337,28 +2312,28 @@ impl Render for ProjMapApp {
                 }
 
                 // Git + GitHub card.
-                let is_repo = info.is_repo;
-                let git_line = if info.is_repo {
+                let is_repo = s.is_repo;
+                let git_line = if s.is_repo {
                     format!(
                         "saved on branch {}",
-                        if info.branch.is_empty() {
+                        if s.branch.is_empty() {
                             "(detached)".to_string()
                         } else {
-                            info.branch.clone()
+                            s.branch.clone()
                         }
                     )
                 } else {
                     "not a git repo yet".to_string()
                 };
-                let gh_line = if info.github.is_empty() {
+                let gh_line = if s.github.is_empty() {
                     format!(
                         "no remote yet — run in the folder: gh repo create {} --private --source=. --push",
                         name_str
                     )
                 } else {
-                    info.github.clone()
+                    s.github.clone()
                 };
-                let dirty_badge = if !info.is_repo {
+                let dirty_badge = if !s.is_repo {
                     pill("no repo".into(), false)
                 } else if s.dirty {
                     pill("uncommitted changes".into(), false)
@@ -2376,20 +2351,20 @@ impl Render for ProjMapApp {
                             .child(div().text_sm().text_color(rgb(TEXT)).child(git_line))
                             .child(dirty_badge),
                     )
-                    .when(!info.last_commit.is_empty(), |this| {
+                    .when(!s.last_commit.is_empty(), |this| {
                         this.child(
                             div()
                                 .text_xs()
                                 .text_color(rgb(DIM))
                                 .truncate()
-                                .child(format!("last commit: {}", info.last_commit)),
+                                .child(format!("last commit: {}", s.last_commit)),
                         )
                     })
                     .child(label_dot(ACCENT, "GITHUB"))
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(if info.github.is_empty() { DIM } else { ACCENT }))
+                            .text_color(rgb(if s.github.is_empty() { DIM } else { ACCENT }))
                             .child(gh_line),
                     )
                     .when(!is_repo, |this| {
@@ -2529,7 +2504,7 @@ impl Render for ProjMapApp {
                 let p_term = path_str.clone();
                 let p_open = path_str.clone();
                 let p_copy = path_str.clone();
-                let gh_url = info.github.clone();
+                let gh_url = s.github.clone();
                 let gh_btn = if gh_url.is_empty() {
                     action_disabled("open-github", "Open GitHub")
                 } else {
@@ -2593,20 +2568,41 @@ impl Render for ProjMapApp {
                             .child(fun_line(&name_str, &s)),
                     );
 
+                // Fixed top area: back link + actions on one line, then the
+                // title and health ring. The rest of the page scrolls below.
+                detail_top = Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .gap_3()
+                        .pb_3()
+                        .border_b_1()
+                        .border_color(rgb(BORDER))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(div().flex_none().child(back))
+                                .child(actions),
+                        )
+                        .child(header),
+                );
                 detail = detail
-                    .child(back)
-                    .child(header)
-                    .child(tiles)
-                    .child(charts_row)
-                    .child(info_row)
-                    .child(extra_row)
-                    .child(actions)
-                    .child(fun)
+                    .child(tiles.flex_none())
+                    .child(charts_row.flex_none())
+                    .child(info_row.flex_none())
+                    .child(extra_row.flex_none())
+                    .child(fun.flex_none())
                     .child(
                         div()
+                            .flex_none()
                             .text_xs()
                             .text_color(rgb(DIM))
-                            .child("Folder path, git branch and GitHub link are read fresh from disk each time. Stats update on select and refresh."),
+                            .child("Stats are cached. Open a project or press Ctrl+R to refresh."),
                     );
             }
         } else {
@@ -2788,7 +2784,7 @@ impl Render for ProjMapApp {
                 div()
                     .text_xs()
                     .text_color(rgb(DIM))
-                    .child(format!("showing {}", visible.len())),
+                    .child(format!("{} shown", visible.len())),
             );
 
             // Card grid.
@@ -2797,7 +2793,7 @@ impl Render for ProjMapApp {
                 .flex_row()
                 .flex_wrap()
                 .items_start()
-                .gap_3()
+                .gap_4()
                 .w_full();
 
             if visible.is_empty() {
@@ -2857,7 +2853,15 @@ impl Render for ProjMapApp {
                     .get(&p.path)
                     .cloned()
                     .unwrap_or_else(Self::empty_stats);
-                let (headline, scolor, next_step) = status_info(&st);
+                let (headline, scolor, next_step) = if p.missing {
+                    (
+                        "Folder missing".to_string(),
+                        RED,
+                        "The folder is not on disk right now. The map keeps it safe.".to_string(),
+                    )
+                } else {
+                    status_info(&st)
+                };
                 let hc = rank_color(st.health);
                 let parts = vec![
                     (hc, st.health as f32 / 100.0),
@@ -2871,8 +2875,8 @@ impl Render for ProjMapApp {
                         .id(("card", idx))
                         .flex()
                         .flex_col()
-                        .gap_3()
-                        .w(px(272.))
+                        .gap_2()
+                        .w(px(280.))
                         .p_4()
                         .rounded_lg()
                         .bg(rgb(CARD))
@@ -2880,6 +2884,7 @@ impl Render for ProjMapApp {
                         .border_color(rgb(BORDER))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(CARD_HI)).border_color(rgb(ACCENT)))
+                        .shadow_sm()
                         .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                             this.set_selection(Some(click_path.clone()), cx)
                         }))
@@ -2920,40 +2925,12 @@ impl Render for ProjMapApp {
                                 .flex()
                                 .flex_row()
                                 .items_center()
+                                .flex_wrap()
                                 .gap_2()
                                 .child(status_chip(&headline, scolor))
                                 .when(st.is_repo && !st.has_github, |this| {
                                     this.child(status_chip("no remote", DIM))
-                                })
-                                .child(div().flex_1())
-                                .child(
-                                    div()
-                                        .font_family(MONO_FONT)
-                                        .text_xs()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(rgb(hc))
-                                        .child(format!("{}%", st.health)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(TEXT))
-                                .child(fun_line(&name, &st)),
-                        )
-                        .child(mini_activity(&st, 26.))
-                        .child(
-                            div()
-                                .font_family(MONO_FONT)
-                                .text_xs()
-                                .text_color(rgb(DIM))
-                                .truncate()
-                                .child(format!(
-                                    "{} files · {} lines · {} commits",
-                                    human_count(st.files),
-                                    human_count(st.lines),
-                                    human_count(st.commits)
-                                )),
+                                }),
                         )
                         .child(
                             div()
@@ -2972,74 +2949,159 @@ impl Render for ProjMapApp {
                                     div()
                                         .text_xs()
                                         .text_color(rgb(scolor))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
                                         .child(next_step),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(TEXT))
+                                .truncate()
+                                .child(fun_line(&name, &st)),
+                        )
+                        .child(mini_activity(&st, 26.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .font_family(MONO_FONT)
+                                        .text_xs()
+                                        .text_color(rgb(DIM))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(format!(
+                                            "{} files · {} lines · {} commits",
+                                            human_count(st.files),
+                                            human_count(st.lines),
+                                            human_count(st.commits)
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(MONO_FONT)
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(hc))
+                                        .flex_none()
+                                        .child(format!("{}%", st.health)),
                                 ),
                         ),
                 );
             }
 
             detail = detail
-                .child(header)
-                .child(tiles)
+                .child(header.flex_none())
+                .child(tiles.flex_none())
                 .child(
                     div()
                         .flex()
                         .flex_col()
+                        .flex_none()
                         .gap_3()
                         .child(sort_row)
                         .child(grid),
                 )
                 .child(
                     div()
+                        .flex_none()
                         .text_xs()
                         .text_color(rgb(DIM))
                         .child("Cards tell you what needs you first. Click a card to open its full page."),
                 );
 
-            // Read-only list of local Freebuff Desktop projects (not in the map).
+            // Read-only list of all Freebuff Desktop projects (local folders and cloud projects).
             if !self.desk.is_empty() {
+                let local_count = self.desk.iter().filter(|d| d.location == "local").count();
+                let cloud_count = self.desk.len() - local_count;
                 let show_sizes = !self.desk_sizes.is_empty();
                 let total_desk: u64 = self.desk_sizes.values().sum();
                 let mut head = div()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(label_dot(PURPLE, "FROM FREEBUFF DESKTOP · READ-ONLY"))
+                    .flex_col()
+                    .flex_none()
+                    .gap_2()
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
+                            .justify_between()
                             .gap_2()
-                            .when(show_sizes, |this| {
-                                this.child(
-                                    div()
-                                        .font_family(MONO_FONT)
-                                        .text_xs()
-                                        .text_color(rgb(DIM))
-                                        .child(format!("{} total", human_bytes(total_desk))),
-                                )
-                            })
+                            .child(label_dot(PURPLE, "FROM FREEBUFF DESKTOP · READ-ONLY"))
                             .child(
-                                action_plain(
-                                    "desk-sizes",
-                                    if show_sizes { "Hide sizes" } else { "Show sizes" },
-                                )
-                                .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                    this.toggle_desk_sizes(cx)
-                                })),
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .when(show_sizes, |this| {
+                                        this.child(
+                                            div()
+                                                .font_family(MONO_FONT)
+                                                .text_xs()
+                                                .text_color(rgb(DIM))
+                                                .child(format!(
+                                                    "{} local total",
+                                                    human_bytes(total_desk)
+                                                )),
+                                        )
+                                    })
+                                    .child(
+                                        action_plain(
+                                            "desk-sizes",
+                                            if show_sizes { "Hide sizes" } else { "Show sizes" },
+                                        )
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.toggle_desk_sizes(cx)
+                                        })),
+                                    ),
                             ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(DIM))
+                            .child(format!(
+                                "{} project{} · {} local folder{} · {} cloud",
+                                self.desk.len(),
+                                if self.desk.len() == 1 { "" } else { "s" },
+                                local_count,
+                                if local_count == 1 { "" } else { "s" },
+                                cloud_count
+                            )),
                     );
-                let mut rows = div().flex().flex_col().gap_1();
-                for (idx, d) in self.desk.iter().enumerate() {
-                    let open_path = d.path.clone();
-                    let chat_path = d.path.clone();
-                    let copy_path = d.path.clone();
+                let mut rows = div().flex().flex_col().flex_none().gap_1();
+                if local_count > 0 {
+                    rows = rows.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(DIM))
+                            .pt_2()
+                            .child(format!("LOCAL FOLDERS · {local_count}")),
+                    );
+                }
+                for (idx, d) in self
+                    .desk
+                    .iter()
+                    .filter(|d| d.location == "local")
+                    .enumerate()
+                {
                     let size_text = match self.desk_sizes.get(&d.path) {
                         Some(b) => human_bytes(*b),
                         None => String::new(),
                     };
+                    let open_path = d.path.clone();
+                    let chat_path = d.path.clone();
+                    let copy_path = d.path.clone();
                     rows = rows.child(
                         div()
                             .id(("desk-row", idx))
@@ -3053,10 +3115,12 @@ impl Render for ProjMapApp {
                             .bg(rgb(SIDEBAR))
                             .child(
                                 div()
+                                    .w(px(180.))
+                                    .flex_none()
+                                    .truncate()
                                     .text_sm()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(TEXT))
-                                    .flex_none()
                                     .child(d.name.clone()),
                             )
                             .child(
@@ -3102,37 +3166,110 @@ impl Render for ProjMapApp {
                             ),
                     );
                 }
+                if cloud_count > 0 {
+                    rows = rows.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .pt_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(DIM))
+                                    .child(format!("CLOUD PROJECTS · {cloud_count}")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(DIM))
+                                    .child("Code lives on codebuff.com, not on this disk."),
+                            ),
+                    );
+                    let mut cloud_grid = div().flex().flex_row().flex_wrap().gap_2().w_full();
+                    for (idx, d) in self
+                        .desk
+                        .iter()
+                        .filter(|d| d.location != "local")
+                        .enumerate()
+                    {
+                        cloud_grid = cloud_grid.child(
+                            div()
+                                .id(("desk-cloud", idx))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .w(px(250.))
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .bg(rgb(SIDEBAR))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(TEXT))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(d.name.clone()),
+                                )
+                                .child(div().flex_none().child(status_chip("cloud", PURPLE))),
+                        );
+                    }
+                    rows = rows.child(cloud_grid);
+                }
                 head = head.child(rows).child(
                     div()
+                        .pt_1()
                         .text_xs()
                         .text_color(rgb(DIM))
-                        .child("Read from ~/.config/freebuff-desktop/state.json when it exists. ProjMap never moves these folders and does not add them to your map. Use Add existing folder if you want one on the map. Show sizes walks folders without opening files."),
+                        .child("Read from ~/.config/freebuff-desktop/state.json (with state.json.bak as fallback). ProjMap never moves these folders and does not add them to your map. Use Add existing folder if you want one on the map. Show sizes walks local folders without opening files."),
                 );
                 detail = detail.child(
                     card()
+                        .flex_none()
                         .border_color(rgb(PURPLE))
                         .child(head),
                 );
             }
         }
 
+        if let Some(top) = detail_top {
+            main = main.child(top);
+        }
         main = main.child(detail);
 
-        if !self.status.is_empty() {
-            main = main.child(
-                div()
-                    .flex_none()
-                    .border_t_1()
-                    .border_color(rgb(BORDER))
-                    .pt_3()
-                    .text_sm()
-                    .text_color(rgb(if self.status_bad { RED } else { GREEN }))
-                    .child(self.status.clone()),
-            );
-        }
+        // Fixed-height status line so the page does not jump when it changes.
+        let (status_text, status_color) = if self.status.is_empty() {
+            (
+                "Ready · local map, nothing leaves this machine".to_string(),
+                DIM,
+            )
+        } else {
+            (
+                self.status.clone(),
+                if self.status_bad { RED } else { GREEN },
+            )
+        };
+        main = main.child(
+            div()
+                .flex_none()
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .border_t_1()
+                .border_color(rgb(BORDER))
+                .text_sm()
+                .text_color(rgb(status_color))
+                .truncate()
+                .child(status_text),
+        );
 
-        div()
+        let mut root = div()
             .id("root")
+            .relative()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .flex()
@@ -3142,7 +3279,11 @@ impl Render for ProjMapApp {
             .text_color(rgb(TEXT))
             .font_family(UI_FONT)
             .child(sidebar)
-            .child(main)
+            .child(main);
+        if let Some(m) = modal {
+            root = root.child(m);
+        }
+        root
     }
 }
 

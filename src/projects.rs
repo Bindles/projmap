@@ -3,6 +3,7 @@
 //! does not depend on any login, account or tool config.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,6 +30,9 @@ pub struct Project {
     /// Last time the project was opened or launched (unix seconds).
     #[serde(default)]
     pub last_opened_unix: u64,
+    /// True when the folder is not on disk right now. The map keeps the entry.
+    #[serde(skip)]
+    pub missing: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -56,6 +60,8 @@ pub struct GitInfo {
     pub github: String,
     /// Last commit subject from the git reflog, empty when unknown.
     pub last_commit: String,
+    /// Number of local branches.
+    pub branches: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -170,6 +176,7 @@ pub fn git_info(path: &Path) -> GitInfo {
                 branch: String::new(),
                 github: String::new(),
                 last_commit: String::new(),
+                branches: 0,
             };
         }
     };
@@ -196,7 +203,51 @@ pub fn git_info(path: &Path) -> GitInfo {
         branch,
         github: gh_link(&remote),
         last_commit,
+        branches: count_branches(&git_dir),
     }
+}
+
+/// Count local branches from git files (no subprocess). Handles worktrees via
+/// `commondir` and both loose refs and packed-refs.
+fn count_branches(git_dir: &Path) -> u64 {
+    let common = fs::read_to_string(git_dir.join("commondir"))
+        .ok()
+        .map(|s| {
+            let p = PathBuf::from(s.trim());
+            if p.is_absolute() {
+                p
+            } else {
+                git_dir.join(p)
+            }
+        })
+        .unwrap_or_else(|| git_dir.to_path_buf());
+    let mut names: HashSet<String> = HashSet::new();
+    let mut stack = vec![common.join("refs").join("heads")];
+    while let Some(dir) = stack.pop() {
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if let Ok(rel) = p.strip_prefix(common.join("refs").join("heads")) {
+                    names.insert(rel.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    if let Ok(packed) = fs::read_to_string(common.join("packed-refs")) {
+        for line in packed.lines() {
+            if line.starts_with('#') || line.starts_with('^') {
+                continue;
+            }
+            if let Some((_, r)) = line.split_once(' ') {
+                if let Some(b) = r.trim().strip_prefix("refs/heads/") {
+                    names.insert(b.to_string());
+                }
+            }
+        }
+    }
+    names.len() as u64
 }
 
 pub fn checks(path: &Path) -> Checks {
@@ -292,6 +343,164 @@ pub fn ensure_structure(path: &Path, name: &str) -> Result<Vec<String>, String> 
     Ok(added)
 }
 
+const PROJECT_MARKERS: &[&str] = &[
+    ".git",
+    "README.md",
+    "AGENTS.md",
+    "TODO.md",
+    "Cargo.toml",
+    "package.json",
+    "pyproject.toml",
+    "requirements.txt",
+    "setup.py",
+    "go.mod",
+    "Makefile",
+    "makefile",
+    "CMakeLists.txt",
+    "flake.nix",
+    "shell.nix",
+    "Gemfile",
+    "composer.json",
+    "build.zig",
+    "pubspec.yaml",
+];
+
+const DISCOVERY_SKIP: &[&str] = &[
+    "node_modules",
+    "target",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+    ".cache",
+    "__pycache__",
+    ".next",
+    ".idea",
+    ".vscode",
+    "vendor",
+];
+
+fn backup_path(map_file: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.bak", map_file.to_string_lossy()))
+}
+
+/// Write text to a temp file, sync it, then rename over the target.
+fn write_atomic(path: &Path, text: &str) -> bool {
+    use std::io::Write;
+    let tmp = PathBuf::from(format!("{}.tmp", path.to_string_lossy()));
+    let ok = fs::File::create(&tmp)
+        .and_then(|mut f| {
+            f.write_all(text.as_bytes())?;
+            f.sync_all()
+        })
+        .is_ok();
+    if !ok {
+        let _ = fs::remove_file(&tmp);
+        return false;
+    }
+    if fs::rename(&tmp, path).is_err() {
+        let copied = fs::copy(&tmp, path).is_ok();
+        let _ = fs::remove_file(&tmp);
+        return copied;
+    }
+    true
+}
+
+fn has_marker(dir: &Path) -> bool {
+    PROJECT_MARKERS.iter().any(|m| dir.join(m).exists())
+}
+
+fn has_direct_files(dir: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return false;
+    };
+    for ent in rd.flatten() {
+        let name = ent.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        if ent.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            return true;
+        }
+    }
+    false
+}
+
+fn push_project(found: &mut Vec<Project>, path: &Path) {
+    let Some(name) = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+    else {
+        return;
+    };
+    let path_str = path.to_string_lossy().to_string();
+    if found.iter().any(|p| p.path == path_str) {
+        return;
+    }
+    found.push(Project {
+        name: name.to_string(),
+        path: path_str,
+        created_unix: 0,
+        visits: 0,
+        last_opened_unix: 0,
+        missing: false,
+    });
+}
+
+/// Find project folders inside a container folder (up to `depth` levels).
+fn nested_projects(dir: &Path, depth: usize, found: &mut Vec<Project>) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return false;
+    };
+    let mut any = false;
+    for ent in rd.flatten() {
+        let name = ent.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || DISCOVERY_SKIP.contains(&name.as_str()) {
+            continue;
+        }
+        if !ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let path = ent.path();
+        if has_marker(&path) || has_direct_files(&path) {
+            push_project(found, &path);
+            any = true;
+        } else if nested_projects(&path, depth - 1, found) {
+            any = true;
+        }
+    }
+    any
+}
+
+/// Every visible folder in the root is a project. Folders that only hold other
+/// folders are searched deeper for projects; if none are found, the folder
+/// itself is added. Markers (.git, Cargo.toml, package.json, README.md, ...)
+/// win over plain files so a normal project is never split into parts.
+fn discover_projects(root: &Path) -> Vec<Project> {
+    let mut found: Vec<Project> = Vec::new();
+    let Ok(rd) = fs::read_dir(root) else {
+        return found;
+    };
+    for ent in rd.flatten() {
+        let name = ent.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || DISCOVERY_SKIP.contains(&name.as_str()) {
+            continue;
+        }
+        let path = ent.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if has_marker(&path) || has_direct_files(&path) || !nested_projects(&path, 3, &mut found) {
+            push_project(&mut found, &path);
+        }
+    }
+    found
+}
+
 impl Registry {
     pub fn load() -> Registry {
         Self::load_from(default_root())
@@ -300,57 +509,42 @@ impl Registry {
     pub fn load_from(root: PathBuf) -> Registry {
         let _ = fs::create_dir_all(&root);
         let map_file = root.join(MAP_FILE_NAME);
+        let backup_file = backup_path(&map_file);
         let mut projects: Vec<Project> = Vec::new();
+        let mut changed = false;
+        let mut loaded = false;
         if let Ok(text) = fs::read_to_string(&map_file) {
             if let Ok(map) = serde_json::from_str::<MapFile>(&text) {
                 projects = map.projects;
+                loaded = true;
             }
         }
-        let mut changed = false;
-
-        // Drop entries whose folder is gone.
-        let before = projects.len();
-        projects.retain(|p| Path::new(&p.path).is_dir());
-        if projects.len() != before {
-            changed = true;
-        }
-
-        // Pick up project folders that exist on disk but are not in the map yet.
-        if let Ok(rd) = fs::read_dir(&root) {
-            let mut found: Vec<Project> = Vec::new();
-            for ent in rd.flatten() {
-                let path = ent.path();
-                if !path.is_dir() {
-                    continue;
-                }
-                let name = match path.file_name().and_then(|n| n.to_str()) {
-                    Some(n) if !n.starts_with('.') => n.to_string(),
-                    _ => continue,
-                };
-                let looks_like_project = path.join(".git").exists()
-                    || path.join("README.md").is_file()
-                    || path.join("AGENTS.md").is_file();
-                if !looks_like_project {
-                    continue;
-                }
-                let path_str = path.to_string_lossy().to_string();
-                if !projects.iter().any(|p| p.path == path_str) {
-                    found.push(Project {
-                        name,
-                        path: path_str,
-                        created_unix: 0,
-                        visits: 0,
-                        last_opened_unix: 0,
-                    });
+        if !loaded {
+            // Recover from the backup copy when the main map is missing or broken.
+            if let Ok(text) = fs::read_to_string(&backup_file) {
+                if let Ok(map) = serde_json::from_str::<MapFile>(&text) {
+                    projects = map.projects;
+                    changed = true;
                 }
             }
-            if !found.is_empty() {
-                projects.extend(found);
+        }
+
+        // Keep entries whose folder is gone for now (unplugged drive, moved
+        // folder). Mark them missing and restore them when the folder returns.
+        for p in &mut projects {
+            p.missing = !Path::new(&p.path).is_dir();
+        }
+
+        // Pick up every project folder on disk that is not in the map yet.
+        let found = discover_projects(&root);
+        for p in found {
+            if !projects.iter().any(|q| q.path == p.path) {
+                projects.push(p);
                 changed = true;
             }
         }
 
-        projects.sort_by_key(|a| a.name.to_lowercase());
+        projects.sort_by_key(|a| (a.name.to_lowercase(), a.path.clone()));
         let reg = Registry {
             root,
             map_file,
@@ -369,7 +563,12 @@ impl Registry {
             projects: self.projects.clone(),
         };
         if let Ok(text) = serde_json::to_string_pretty(&map) {
-            let _ = fs::write(&self.map_file, text + "\n");
+            let text = text + "\n";
+            // Atomic write keeps the old map if the write fails; the backup
+            // copy gives a second good map file.
+            if write_atomic(&self.map_file, &text) {
+                let _ = fs::copy(&self.map_file, backup_path(&self.map_file));
+            }
         }
     }
 
@@ -406,6 +605,7 @@ impl Registry {
             created_unix: unix_now(),
             visits: 0,
             last_opened_unix: 0,
+            missing: false,
         };
         if let Err(e) = ensure_structure(&dir, name) {
             // Do not leave a half-made project folder behind.
@@ -458,6 +658,7 @@ impl Registry {
             created_unix: unix_now(),
             visits: 0,
             last_opened_unix: 0,
+            missing: false,
         };
         self.projects.push(project.clone());
         self.projects.sort_by_key(|a| a.name.to_lowercase());
@@ -466,11 +667,13 @@ impl Registry {
     }
 }
 
-/// One local project from Freebuff Desktop (read-only, never added to the map).
+/// One project from Freebuff Desktop (read-only, never added to the map).
+/// `location` is "local" (folder on this disk) or "cloud" (code on codebuff.com).
 #[derive(Clone, Debug)]
-pub struct FreebuffLocal {
+pub struct FreebuffProject {
     pub name: String,
     pub path: String,
+    pub location: String,
 }
 
 pub fn freebuff_state_path() -> PathBuf {
@@ -481,54 +684,87 @@ pub fn freebuff_state_path() -> PathBuf {
         .join("state.json")
 }
 
-/// Read local Freebuff Desktop projects from its state index (read-only).
-/// Only `name`, `location` and the folder path are used. Cloud projects,
-/// account ids and tokens are ignored. Returns an empty list if the file is
-/// missing or not valid JSON.
-pub fn freebuff_local_projects(state_path: &Path) -> Vec<FreebuffLocal> {
-    let text = match fs::read_to_string(state_path) {
-        Ok(t) => t,
-        Err(_) => return Vec::new(),
-    };
-    let value: serde_json::Value = match serde_json::from_str(&text) {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
-    };
-    let mut out: Vec<FreebuffLocal> = Vec::new();
-    if let Some(map) = value.get("projects").and_then(|p| p.as_object()) {
-        for (path, rec) in map {
-            let location = rec.get("location").and_then(|l| l.as_str()).unwrap_or("");
-            if location != "local" {
-                continue;
+/// Read all Freebuff Desktop projects (local folders and cloud projects) from
+/// the state index (read-only). Only `name`, `location` and the folder path
+/// are used. Account ids and tokens are ignored. Falls back to `state.json.bak`
+/// when the main file is missing or broken, and scans `local-projects/` so a
+/// bad index never hides a folder. Returns an empty list when nothing is found.
+pub fn freebuff_projects(state_path: &Path) -> Vec<FreebuffProject> {
+    let mut out: Vec<FreebuffProject> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut candidates: Vec<PathBuf> = vec![state_path.to_path_buf()];
+    if let Some(name) = state_path.file_name().and_then(|n| n.to_str()) {
+        candidates.push(state_path.with_file_name(format!("{name}.bak")));
+    }
+    let value = candidates.iter().find_map(|candidate| {
+        let text = fs::read_to_string(candidate).ok()?;
+        serde_json::from_str::<serde_json::Value>(&text).ok()
+    });
+    if let Some(value) = value {
+        if let Some(map) = value.get("projects").and_then(|p| p.as_object()) {
+            for (path, rec) in map {
+                let location = rec
+                    .get("location")
+                    .and_then(|l| l.as_str())
+                    .unwrap_or("local")
+                    .to_string();
+                let name = rec
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let name = if name.is_empty() {
+                    Path::new(path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("project")
+                        .to_string()
+                } else {
+                    name
+                };
+                if !seen.insert(path.clone()) {
+                    continue;
+                }
+                out.push(FreebuffProject {
+                    name,
+                    path: path.clone(),
+                    location,
+                });
             }
-            if !Path::new(path).is_dir() {
-                continue;
-            }
-            let name = rec
-                .get("name")
-                .and_then(|n| n.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let name = if name.is_empty() {
-                Path::new(path)
+        }
+    }
+    // Also scan the local-projects folder, so a missing or broken state.json
+    // never hides a project folder.
+    if let Some(dir) = state_path.parent().map(|p| p.join("local-projects")) {
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for ent in rd.flatten() {
+                let path = ent.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let path_str = path.to_string_lossy().to_string();
+                if !seen.insert(path_str.clone()) {
+                    continue;
+                }
+                let name = path
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("project")
-                    .to_string()
-            } else {
-                name
-            };
-            out.push(FreebuffLocal {
-                name,
-                path: path.clone(),
-            });
+                    .to_string();
+                out.push(FreebuffProject {
+                    name,
+                    path: path_str,
+                    location: "local".into(),
+                });
+            }
         }
     }
     out.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
+        let rank = |loc: &str| if loc == "local" { 0 } else { 1 };
+        rank(&a.location)
+            .cmp(&rank(&b.location))
+            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then(a.path.cmp(&b.path))
     });
     out
@@ -752,7 +988,7 @@ mod tests {
     }
 
     #[test]
-    fn freebuff_state_reads_only_local_projects() {
+    fn freebuff_state_reads_local_and_cloud_projects() {
         let root = temp_root("desk");
         fs::create_dir_all(&root).unwrap();
         let a = root.join("local-a");
@@ -776,15 +1012,89 @@ mod tests {
             cloud.to_string_lossy()
         );
         fs::write(&state, json).unwrap();
-        let list = freebuff_local_projects(&state);
-        assert_eq!(list.len(), 2);
-        assert!(list.iter().any(|p| p.name == "Rails of UI" && p.path == a.to_string_lossy()));
-        assert!(list.iter().any(|p| p.name == "local-b" && p.path == b.to_string_lossy()));
-        assert!(list.iter().all(|p| p.path != cloud.to_string_lossy()));
-        // Missing or broken file gives an empty list, not a panic.
-        assert!(freebuff_local_projects(&root.join("missing.json")).is_empty());
+        let list = freebuff_projects(&state);
+        assert_eq!(list.len(), 3);
+        assert!(list.iter().any(|p| p.name == "Rails of UI"
+            && p.path == a.to_string_lossy()
+            && p.location == "local"));
+        assert!(list.iter().any(|p| p.name == "local-b" && p.location == "local"));
+        assert!(list.iter().any(|p| p.name == "Cloud One"
+            && p.path == cloud.to_string_lossy()
+            && p.location == "cloud"));
+        // Local folders come first, then cloud projects.
+        assert_eq!(list[0].location, "local");
+        assert_eq!(list[2].location, "cloud");
+        // The backup copy is used when the main file is broken.
+        fs::copy(&state, root.join("state.json.bak")).unwrap();
         fs::write(&state, "not json").unwrap();
-        assert!(freebuff_local_projects(&state).is_empty());
+        assert_eq!(freebuff_projects(&state).len(), 3);
+        // Missing file and no backup gives an empty list, not a panic.
+        fs::remove_file(root.join("state.json.bak")).unwrap();
+        assert!(freebuff_projects(&root.join("missing.json")).is_empty());
+        assert!(freebuff_projects(&state).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn finds_plain_nested_and_empty_projects() {
+        let root = temp_root("discover");
+        fs::create_dir_all(root.join("plain-scripts")).unwrap();
+        fs::write(root.join("plain-scripts").join("run.py"), "print(1)\n").unwrap();
+        fs::create_dir_all(root.join("group").join("nested-app").join(".git")).unwrap();
+        fs::write(
+            root.join("group").join("nested-app").join("Cargo.toml"),
+            "[package]\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("empty-folder")).unwrap();
+        let reg = Registry::load_from(root.clone());
+        let names: Vec<&str> = reg.projects.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.contains(&"plain-scripts"));
+        assert!(names.contains(&"nested-app"));
+        assert!(names.contains(&"empty-folder"));
+        assert!(!names.contains(&"group"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_folders_stay_in_map_and_backup_recovers() {
+        let root = temp_root("recover");
+        let mut reg = Registry::load_from(root.clone());
+        let p = reg.create_project("keeper").unwrap();
+        let moved = temp_root("keeper-moved");
+        fs::rename(&p.path, &moved).unwrap();
+        let again = Registry::load_from(root.clone());
+        assert_eq!(again.projects.len(), 1);
+        assert!(again.projects[0].missing);
+        // The backup copy exists and has the entry.
+        let backup = backup_path(&again.map_file);
+        assert!(backup.is_file());
+        let text = fs::read_to_string(&backup).unwrap();
+        assert!(text.contains("keeper"));
+        // When the folder comes back, the entry is active again.
+        fs::rename(&moved, &p.path).unwrap();
+        let restored = Registry::load_from(root.clone());
+        assert!(!restored.projects[0].missing);
+        // A broken main map falls back to the backup.
+        fs::write(&restored.map_file, "{ broken json").unwrap();
+        let recovered = Registry::load_from(root.clone());
+        assert!(recovered
+            .projects
+            .iter()
+            .any(|q| q.name == "keeper" && q.path == p.path));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn freebuff_local_folder_scan_finds_unlisted_projects() {
+        let root = temp_root("desk-scan");
+        let lp = root.join("local-projects");
+        let a = lp.join("uuid-a");
+        fs::create_dir_all(&a).unwrap();
+        let state = root.join("state.json");
+        fs::write(&state, "{}").unwrap();
+        let list = freebuff_projects(&state);
+        assert!(list.iter().any(|p| p.path == a.to_string_lossy()));
         let _ = fs::remove_dir_all(&root);
     }
 }

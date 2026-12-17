@@ -76,6 +76,48 @@ pub struct ProjectStats {
     pub all_ok: bool,
     /// Cached: the repo has a remote link (GitHub or other).
     pub has_github: bool,
+    /// Cached: current git branch (empty when detached or no repo).
+    pub branch: String,
+    /// Cached: last commit subject.
+    pub last_commit: String,
+    /// Cached: remote web link.
+    pub github: String,
+    /// Cached: setup file checks.
+    pub setup: Checks,
+}
+
+pub fn empty_project_stats() -> ProjectStats {
+    ProjectStats {
+        files: 0,
+        dirs: 0,
+        bytes: 0,
+        lines: 0,
+        languages: vec![],
+        commits: 0,
+        dirty: false,
+        activity: vec![],
+        recent_commits: 0,
+        todo_done: 0,
+        todo_open: 0,
+        health: 0,
+        rank: "",
+        is_repo: false,
+        branches: 0,
+        born_ts: 0,
+        recent_log: vec![],
+        largest_files: vec![],
+        all_ok: false,
+        has_github: false,
+        branch: String::new(),
+        last_commit: String::new(),
+        github: String::new(),
+        setup: Checks {
+            readme: false,
+            agents: false,
+            todo: false,
+            git: false,
+        },
+    }
 }
 
 impl ProjectStats {
@@ -170,6 +212,7 @@ pub fn lang_color(name: &str) -> u32 {
     }
 }
 
+#[cfg(test)]
 fn count_lines(bytes: &[u8]) -> u64 {
     if bytes.is_empty() {
         return 0;
@@ -180,6 +223,39 @@ fn count_lines(bytes: &[u8]) -> u64 {
     } else {
         nl + 1
     }
+}
+
+/// Count lines in a file in 64 KB chunks (no full-file allocation).
+/// Returns None for binary files or files above 1.5 MB.
+fn count_file_lines(path: &Path, size: u64) -> Option<u64> {
+    use std::io::Read;
+    if size > 1_500_000 {
+        return None;
+    }
+    if size == 0 {
+        return Some(0);
+    }
+    let mut f = fs::File::open(path).ok()?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut first = true;
+    let mut nl = 0u64;
+    let mut last = 0u8;
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        let chunk = &buf[..n];
+        if first {
+            if chunk[..n.min(1024)].contains(&0) {
+                return None;
+            }
+            first = false;
+        }
+        nl += chunk.iter().filter(|b| **b == b'\n').count() as u64;
+        last = chunk[n - 1];
+    }
+    Some(if last == b'\n' { nl } else { nl + 1 })
 }
 
 pub fn health_score(
@@ -378,17 +454,13 @@ fn scan_tree(path: &Path) -> Scanned {
                 .and_then(|e| e.to_str())
                 .map(|e| e.to_ascii_lowercase())
                 .unwrap_or_default();
-            if BINARY_EXTS.contains(&ext.as_str()) || meta.len() > 1_500_000 {
+            if BINARY_EXTS.contains(&ext.as_str()) {
                 continue;
             }
-            let data = match fs::read(&p) {
-                Ok(d) => d,
-                Err(_) => continue,
+            let lines = match count_file_lines(&p, meta.len()) {
+                Some(l) => l,
+                None => continue,
             };
-            if data.iter().take(1024).any(|b| *b == 0) {
-                continue;
-            }
-            let lines = count_lines(&data);
             if lines == 0 {
                 continue;
             }
@@ -439,46 +511,55 @@ fn git_count(dir: &Path, args: &[&str]) -> Option<String> {
 pub fn project_stats(path: &Path) -> ProjectStats {
     let chk = checks(path);
     let info = git_info(path);
-    let has_github = info.is_repo && !info.github.is_empty();
+    let is_repo = info.is_repo;
+    let branches = info.branches;
+    let branch = info.branch;
+    let last_commit = info.last_commit;
+    let github = info.github;
+    let has_github = is_repo && !github.is_empty();
     let all_ok = chk.all_ok();
     let scanned = scan_tree(path);
 
     let mut commits = 0u64;
     let mut dirty = false;
-    let mut branches = 0u64;
     let mut born_ts = 0u64;
     let mut stamps: Vec<u64> = Vec::new();
     let mut recent_log: Vec<CommitInfo> = Vec::new();
-    if info.is_repo {
-        commits = git_count(path, &["rev-list", "--count", "HEAD"])
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
+    if is_repo {
         dirty = git_count(path, &["status", "--porcelain"])
             .map(|s| !s.is_empty())
             .unwrap_or(false);
-        branches = git_count(path, &["for-each-ref", "--format=%(refname:short)", "refs/heads"])
-            .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count() as u64)
-            .unwrap_or(0);
-        born_ts = git_count(path, &["log", "--max-parents=0", "--format=%at"])
-            .and_then(|s| s.lines().filter_map(|l| l.trim().parse::<u64>().ok()).min())
-            .unwrap_or(0);
-        if let Some(log) = git_count(path, &["log", "-n", "400", "--format=%at"]) {
-            for line in log.lines() {
-                if let Ok(t) = line.trim().parse::<u64>() {
-                    stamps.push(t);
-                }
+        // One git log gives recent commit dates, the recent log, the total
+        // count (when under 400 commits) and the first commit date.
+        let log = git_count(path, &["log", "-n", "400", "--format=%at%x1f%h%x1f%s"])
+            .unwrap_or_default();
+        let mut total_lines = 0u64;
+        for line in log.lines() {
+            let mut it = line.splitn(3, '\u{1f}');
+            let ts = it
+                .next()
+                .and_then(|t| t.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            let short = it.next().unwrap_or("").trim().to_string();
+            let subject = it.next().unwrap_or("").trim().to_string();
+            if ts > 0 {
+                stamps.push(ts);
             }
+            if recent_log.len() < 5 && !short.is_empty() {
+                recent_log.push(CommitInfo { short, subject, ts });
+            }
+            total_lines += 1;
         }
-        if let Some(log) = git_count(path, &["log", "-n", "5", "--format=%h%x1f%at%x1f%s"]) {
-            for line in log.lines() {
-                let mut it = line.splitn(3, '\u{1f}');
-                let short = it.next().unwrap_or("").trim().to_string();
-                let ts = it.next().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
-                let subject = it.next().unwrap_or("").trim().to_string();
-                if !short.is_empty() {
-                    recent_log.push(CommitInfo { short, subject, ts });
-                }
-            }
+        if total_lines >= 400 {
+            commits = git_count(path, &["rev-list", "--count", "HEAD"])
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(total_lines);
+            born_ts = git_count(path, &["log", "--max-parents=0", "--format=%at"])
+                .and_then(|s| s.lines().filter_map(|l| l.trim().parse::<u64>().ok()).min())
+                .unwrap_or(0);
+        } else {
+            commits = total_lines;
+            born_ts = stamps.last().copied().unwrap_or(0);
         }
     }
 
@@ -536,14 +617,103 @@ pub fn project_stats(path: &Path) -> ProjectStats {
         todo_open,
         health,
         rank: rank_for(health),
-        is_repo: info.is_repo,
+        is_repo,
         branches,
         born_ts,
         recent_log,
         largest_files: scanned.largest,
         all_ok,
         has_github,
+        branch,
+        last_commit,
+        github,
+        setup: chk,
     }
+}
+
+/// Run `project_stats` for many paths in parallel (one worker per core).
+pub fn project_stats_many(paths: &[String]) -> HashMap<String, ProjectStats> {
+    let n = paths.len();
+    let mut out = HashMap::with_capacity(n);
+    if n == 0 {
+        return out;
+    }
+    if n == 1 {
+        out.insert(paths[0].clone(), project_stats(Path::new(&paths[0])));
+        return out;
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|p| p.get())
+        .unwrap_or(4)
+        .min(n);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut local: Vec<(String, ProjectStats)> = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= n {
+                            break;
+                        }
+                        let p = &paths[i];
+                        local.push((p.clone(), project_stats(Path::new(p))));
+                    }
+                    local
+                })
+            })
+            .collect();
+        for h in handles {
+            if let Ok(local) = h.join() {
+                for (k, v) in local {
+                    out.insert(k, v);
+                }
+            }
+        }
+    });
+    out
+}
+
+/// Measure many folders in parallel (used by "Show sizes").
+pub fn measure_dirs_many(paths: &[String], max_entries: usize) -> HashMap<String, u64> {
+    let n = paths.len();
+    let mut out = HashMap::with_capacity(n);
+    if n == 0 {
+        return out;
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|p| p.get())
+        .unwrap_or(4)
+        .min(n);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut local: Vec<(String, u64)> = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= n {
+                            break;
+                        }
+                        let p = &paths[i];
+                        let (bytes, _) = dir_size(Path::new(p), max_entries);
+                        local.push((p.clone(), bytes));
+                    }
+                    local
+                })
+            })
+            .collect();
+        for h in handles {
+            if let Ok(local) = h.join() {
+                for (k, v) in local {
+                    out.insert(k, v);
+                }
+            }
+        }
+    });
+    out
 }
 
 pub fn human_bytes(bytes: u64) -> String {
@@ -745,21 +915,7 @@ mod tests {
                 name: "Rust".into(),
                 lines: 10,
             }],
-            commits: 0,
-            dirty: false,
-            activity: vec![],
-            recent_commits: 0,
-            todo_done: 0,
-            todo_open: 0,
-            health: 0,
-            rank: "",
-            is_repo: false,
-            branches: 0,
-            born_ts: 0,
-            recent_log: vec![],
-            largest_files: vec![],
-            all_ok: false,
-            has_github: false,
+            ..empty_project_stats()
         };
         let b = ProjectStats {
             lines: 0,

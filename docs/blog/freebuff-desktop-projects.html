@@ -83,18 +83,20 @@
     is not changed.</p>
 
   <h2>What ProjMap does with this</h2>
-  <p>ProjMap reads <code>state.json</code> and shows the local projects in a read-only
-    section on the home screen. It uses only the name and folder path. You can
-    open the folder, start a chat there, or click <strong>Show sizes</strong>. ProjMap never
-    moves these folders and never adds them to your map unless you use <strong>Add
-    existing folder</strong> yourself.</p>
+  <p>ProjMap reads <code>state.json</code> (and falls back to <code>state.json.bak</code>)
+    and shows every project in a read-only section on the home screen: the local
+    folders with <strong>Open folder</strong>, <strong>Copy path</strong>, <strong>New chat</strong>
+    and optional <strong>Show sizes</strong>, and the cloud projects as a compact list. It
+    uses only the name, location and path, and it also scans <code>local-projects/</code>
+    so a broken index never hides a folder. ProjMap never moves these folders and
+    never adds them to your map unless you use <strong>Add existing folder</strong> yourself.</p>
 
   <p>See also: <a href="why-projmap.html">Why ProjMap</a>.</p>
 </main>
 
 <footer>
   <div class="wrap">
-    <div>ProjMap v0.1.0 · Rust + GPUI</div>
+    <div>ProjMap v0.2.0 · Rust + GPUI</div>
     <div><a href="https://github.com/Bindles/projmap">GitHub</a> · <a href="../">Home</a></div>
   </div>
 </footer>

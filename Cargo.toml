@@ -1,6 +1,6 @@
 [package]
 name = "projmap"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Light GPUI app that keeps a simple local map of coding projects"
 

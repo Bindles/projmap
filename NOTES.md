@@ -6,15 +6,42 @@ Detailed handoff for the next dev session. Read this before you change code.
 
 - Repo: https://github.com/Bindles/projmap (public), branch `main`.
 - Website: https://bindles.github.io/projmap/ (GitHub Pages from `docs/`).
-- Release: v0.1.0 with a Linux x86_64 tarball.
+- Release: v0.2.0 with a Linux x86_64 tarball (v0.1.0 was the first release).
 - Build: `cargo build --release` is clean (no warnings).
-- Tests: `cargo test --release` -> 18 pass (11 in `projects.rs`, 7 in `stats.rs`).
+- Tests: `cargo test --release` -> 21 pass (14 in `projects.rs`, 7 in `stats.rs`).
 - Binary: `~/Projects/projmap/target/release/projmap`.
 - Launcher: `~/.local/share/applications/projmap.desktop`.
-- The GUI has **not** been checked on screen by an agent. The user must
-  look at it and report layout or key problems.
+- GUI was checked on screen with `grim` screenshots at 1040x860 and in a
+  wide tiled window (1896x1030). Screenshots live in `docs/screenshots/`
+  (`home.png`, `project.png`, `quick-jump.png`).
 
-## What changed in the latest round
+## What changed in the latest rounds
+
+- Freebuff Desktop section now lists **all** projects from `state.json`:
+  local folders (Open folder, Copy path, New chat, optional sizes) and
+  cloud projects (compact grid with a `cloud` chip). Reads `state.json.bak`
+  when the main file is missing or broken, and scans `local-projects/` as a
+  last resort. `freebuff_projects` replaced `freebuff_local_projects`;
+  struct `FreebuffProject` has `location` (`local`/`cloud`).
+- Layout fixes found with real screenshots: `card()` is `w_full` + `flex_none`
+  (project page two-column cards now fill both halves), scroll column
+  children use `.flex_none()` so the home header and tiles no longer shrink,
+  and the Freebuff section header/rows are stacked in a column.
+- Project discovery finds every visible folder in the root: marker folders
+  (`.git`, `Cargo.toml`, `package.json`, `README.md`, ...), plain folders
+  with files, nested project folders inside grouping folders (depth 3),
+  and empty folders. Freebuff Desktop scan also reads `local-projects/`
+  directly when `state.json` misses an entry.
+- Map safety: atomic write (temp file + sync + rename), `.projmap.json.bak`
+  backup copy, recovery from the backup when the main map is broken.
+  Entries whose folder is gone stay in the map with `missing = true` (shown
+  as "Folder missing") and come back when the folder returns.
+- Performance: stats for all projects run in parallel (`project_stats_many`),
+  git calls drop from 6 to 2 per repo (branch count read from git files,
+  one `git log` gives activity, total count and first commit for repos
+  under 400 commits), files count lines in 64 KB chunks, desk sizes run in
+  parallel, search/sort lowercases each name once, and the project page
+  uses cached git/setup data (no disk reads in the draw loop).
 
 - Read-only "From Freebuff Desktop" section on the home screen. Reads
   `~/.config/freebuff-desktop/state.json` (only `name`, `location`, path),
@@ -42,7 +69,8 @@ Detailed handoff for the next dev session. Read this before you change code.
   (frecency), `freebuff_lock`, `strip_freebuff_lock`,
   `freebuff_local_projects` (read-only state.json reader).
 - `src/stats.rs`: file/language scan, 14-day activity, recent commits,
-  largest files, TODO counts, health score, `dir_size`, frecency helpers.
+  largest files, TODO counts, health score, `dir_size`, frecency helpers,
+  parallel helpers (`project_stats_many`, `measure_dirs_many`).
 - `docs/`: website (`index.html`, `style.css`) and blog (`docs/blog/`).
 - `README.md`: user guide. `TODO.md`: task list.
 
@@ -65,22 +93,32 @@ Detailed handoff for the next dev session. Read this before you change code.
 
 ## UI map (main.rs)
 
-- Sidebar: + New Project, + Add existing folder, Quick jump, search box,
+- Sidebar (280 px): brand, search box (first), + New project (Ctrl+N),
+  + Add folder (Ctrl+O), Quick jump (Ctrl+K) with shortcut hints,
   4 views with counts (All projects, Needs a hand, On a roll, Resting),
   Refresh from disk, footer stats. Filter logic: `needs_hand` =
   `!all_ok || dirty`; `OnRoll` = commits in the last 7 days; `Resting` =
   neither.
+- Dialogs (new project, add folder, quick jump, hidden lock tool) draw as
+  centered modal panels over a dim backdrop (`modal_backdrop`,
+  `modal_panel`, `modal_title`); Esc closes them. Held in `modal` and
+  added last to the root element.
+- Status line: fixed 28 px bar at the bottom of main; shows a hint when
+  empty so the page never jumps.
 - Home: project cards (health ring, status chip, `no remote` chip when
   needed, next step, 14-day mini activity chart, key numbers). Sort pills:
   Name, Health, Recent (default Recent = frecency). `Ctrl+R` refreshes from
   disk and reloads the Freebuff Desktop list.
-- "From Freebuff Desktop" section below the cards: read-only rows with
-  name, short path, optional size, Open folder, Copy path, New chat. "Show
-  sizes" computes `dir_size` for each row and stores it in `desk_sizes`.
+- "From Freebuff Desktop" section below the cards: header with counts
+  (`N projects · X local folders · Y cloud`), Show sizes (local folders
+  only), local rows with name, short path, optional size, Open folder, Copy
+  path, New chat, then a compact wrapped grid of cloud project tiles (name +
+  `cloud` chip). Data comes from `freebuff_projects` in `desk`.
 - Quick jump palette (`Ctrl+K` / `Ctrl+P`): fuzzy match, sorted by
   frecency = `visits * 3 + recency bonus` (6 if <1h, 4 if <1d, 2 if <7d,
   0.5 if <30d). `Enter` opens, arrows move, `Esc` closes.
-- Project page: health ring and rank, stat tiles, language donut
+- Project page: fixed top area (back link + action row, name/rank/path +
+  health ring), then a scroll area with stat tiles, language donut
   (`canvas()` + `PathBuilder::fill()` + `window.paint_path`), 14-day
   activity bars, setup file checks, TODO progress, history/GitHub (with
   "Make a git repo" when no `.git`), recent commits, largest files.
@@ -168,6 +206,16 @@ only that file.
     cd ~/Projects/projmap
     cargo test --release
     cargo build --release
+
+On-screen check (Wayland/Hyprland with Lua dispatch): start the app with
+`setsid -f ./target/release/projmap >/tmp/projmap.log 2>&1 </dev/null`, then
+move its window with
+`hyprctl dispatch "hl.dsp.window.move({ workspace = \"9\", follow = false, window = \"address:<addr>\" })"`,
+focus with `hyprctl dispatch 'hl.dsp.focus({ workspace = "9" })'`, and take a
+window-only screenshot with `grim -g "x,y WxH" out.png`. `wtype` sends keys
+(`-M ctrl -k k -m ctrl`, `-k Return`, `-k Escape`, text) to test shortcuts and
+typing. NOTE: never `pkill -f` with a pattern that matches your own shell
+command; use `pkill -x projmap`.
 
 `bindles/filesys` on GitHub returned 404 on Dec 16, 2026. If the user
 gives access or a link, read it and align the card design with its

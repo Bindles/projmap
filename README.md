@@ -8,6 +8,7 @@ It is made for humans, not for file trees. Projects are cards with plain
 words, grouped by how they feel, not by folder paths.
 
 - Website: https://bindles.github.io/projmap/
+- Screenshots: [docs/screenshots/](docs/screenshots/)
 - Blog: [Why ProjMap](https://bindles.github.io/projmap/blog/why-projmap.html)
   and [Where Freebuff Desktop keeps projects](https://bindles.github.io/projmap/blog/freebuff-desktop-projects.html)
 - Developer notes: [NOTES.md](NOTES.md)
@@ -41,12 +42,14 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
 - **Fix structure / Make a git repo**: adds missing setup files without
   overwriting anything. On a folder with no git, it runs `git init` and
   makes a first commit of `README.md`, `AGENTS.md` and `TODO.md` only.
-- **From Freebuff Desktop (read-only)**: shows the local Freebuff Desktop
-  projects found in `~/.config/freebuff-desktop/state.json` with their real
-      name and folder path. You can open the folder, copy its path or start a
-  chat there, and "Show sizes" measures each folder on disk. ProjMap never moves these
-  folders and does not add them to your map. The section is hidden when
-  `state.json` is missing.
+- **From Freebuff Desktop (read-only)**: shows every project found in
+  `~/.config/freebuff-desktop/state.json` (with `state.json.bak` as a
+  fallback). Local folders have Open folder, Copy path and New chat buttons,
+  plus optional disk sizes under "Show sizes". Cloud projects (code on
+  codebuff.com) show as a compact list. It also scans `local-projects/` so a
+  broken index never hides a folder. ProjMap never moves these folders and
+  does not add them to your map. The section is hidden when no project is
+  found.
 - **Hidden lock tool**: open a project and press `Ctrl+Shift+U`. It shows
   `.freebuff/project-id` if present and can strip it, so the folder is not
   tied to an old Freebuff Desktop account. It removes only that id file
@@ -54,8 +57,12 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   outside the folder is not touched.
 - **Local map file**: `~/Projects/.projmap.json` stores projects, visits
   and last-opened times. It lives in the projects root, not in any tool or
-  account config. The app also finds project folders on disk that have
-  `.git`, `README.md` or `AGENTS.md`.
+  account config. Saves are atomic and keep a `.projmap.json.bak` backup.
+  Entries whose folder is missing stay in the map as "Folder missing" and
+  return when the folder is back. The app finds every visible project folder
+  on disk: marker folders (`.git`, `Cargo.toml`, `package.json`,
+  `README.md`, ...), plain folders with files, nested project folders inside
+  grouping folders, and empty folders.
 - **Fast stats**: stats skip `.git`, `target`, `node_modules`, build folders
   and binaries, stop after 4000 files, and are cached in memory. They are
   only recomputed on select, create, add, fix or refresh. The draw loop does
@@ -161,7 +168,7 @@ config or the Freebuff Desktop folders.
   state reader.
 - `src/stats.rs` — file/language scan, activity, commits, TODO counts,
   health score, disk size walk, formatting helpers.
-- `docs/` — the static website and blog (published with GitHub Pages).
+- `docs/` — the static website, blog and screenshots (published with GitHub Pages).
 - `NOTES.md` — detailed developer handoff.
 - `TODO.md` — the current task list.
 - `LICENSE` — MIT license.
@@ -172,10 +179,11 @@ MIT. See [LICENSE](LICENSE).
 
 ## Limits and notes
 
-- The GUI has not been checked on screen by an agent. Layout or key
-  problems need a human look.
-- The hidden lock tool has not been run on a real project yet. Test it on
-  a folder you are happy to change.
+- The GUI was checked on screen at 1040x860 and in a wide tiled window on
+  Wayland (screenshots in `docs/screenshots/`). Other sizes or themes still
+  need a human look.
+- The hidden lock tool has not been run on a real project yet (only on temp
+  folders in tests). Test it on a folder you are happy to change.
 - `~/Work` and `~/Deebuff` are never scanned, moved or added to the map.
 - Freebuff Desktop cloud projects are listed nowhere in the map on
   purpose: their code is not on this machine.

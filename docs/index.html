@@ -21,6 +21,7 @@
       PROJMAP
     </a>
     <nav class="links">
+      <a href="#screens">Screens</a>
       <a href="#features">Features</a>
       <a href="#desktop">Freebuff Desktop</a>
       <a href="#keys">Keys</a>
@@ -39,7 +40,7 @@
         what needs you, and the next step. One folder = one project = one git repo.
         The map lives in your projects folder, not in any account.</p>
       <div class="cta">
-        <a class="btn primary" href="https://github.com/Bindles/projmap/releases/latest">Download v0.1.0</a>
+        <a class="btn primary" href="https://github.com/Bindles/projmap/releases/latest">Download v0.2.0</a>
         <a class="btn" href="https://github.com/Bindles/projmap">Read the code</a>
         <a class="btn" href="blog/why-projmap.html">Read the blog</a>
       </div>
@@ -130,6 +131,28 @@
     </div>
   </section>
 
+  <section id="screens">
+    <div class="wrap">
+      <p class="eyebrow">Real screens</p>
+      <h2>Built, not just drawn</h2>
+      <p class="sub">Real screenshots from the app: the card home with the Freebuff Desktop list, a project page, and Quick jump.</p>
+      <div class="shots">
+        <figure>
+          <img src="screenshots/home.png" alt="ProjMap home with project cards and the Freebuff Desktop list" loading="lazy">
+          <figcaption>Card home · 37 Freebuff Desktop projects found (7 local · 30 cloud)</figcaption>
+        </figure>
+        <figure>
+          <img src="screenshots/project.png" alt="ProjMap project page with health ring, stat tiles, language donut and activity chart" loading="lazy">
+          <figcaption>Project page · actions stay on top, stats scroll below</figcaption>
+        </figure>
+        <figure>
+          <img src="screenshots/quick-jump.png" alt="ProjMap Quick jump palette" loading="lazy">
+          <figcaption>Quick jump · fuzzy match, frecency first</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
   <section id="features">
     <div class="wrap">
       <p class="eyebrow">Features</p>
@@ -173,10 +196,12 @@
           <p class="sub">Freebuff Desktop keeps local projects under
             <code>~/.config/freebuff-desktop/local-projects/&lt;uuid&gt;/</code>.
             The folder name is a UUID, not the project name.</p>
-          <p>ProjMap reads <code>state.json</code> (names and paths only) and shows the
-            local projects in a read-only section. Open the folder, start a chat,
-            or click <em>Show sizes</em> to see what takes space. It never moves them
-            and never adds them to your map without asking.</p>
+          <p>ProjMap reads <code>state.json</code> (names and paths only, with
+            <code>state.json.bak</code> as fallback) and shows every project in a
+            read-only section. Local folders get Open folder, Copy path, New chat and
+            optional <em>Show sizes</em>; cloud projects show as a compact list. It also
+            scans <code>local-projects/</code> so a broken index never hides a folder.
+            It never moves them and never adds them to your map without asking.</p>
           <p><a href="blog/freebuff-desktop-projects.html">Read the full guide →</a></p>
         </div>
         <div class="code">~/.config/freebuff-desktop/
@@ -222,7 +247,7 @@
 
 <footer>
   <div class="wrap">
-    <div>ProjMap v0.1.0 · Rust + GPUI · built for a calm projects folder.</div>
+    <div>ProjMap v0.2.0 · Rust + GPUI · built for a calm projects folder.</div>
     <div><a href="https://github.com/Bindles/projmap">GitHub</a> · <a href="blog/">Blog</a> · <a href="https://github.com/Bindles/projmap/blob/main/NOTES.md">Dev notes</a></div>
   </div>
 </footer>

@@ -71,10 +71,12 @@ is not changed.
 
 ## What ProjMap does with this
 
-ProjMap reads `state.json` and shows the local projects in a read-only
-section on the home screen. It uses only the name and folder path. You can
-open the folder, start a chat there, or click **Show sizes**. ProjMap never
-moves these folders and never adds them to your map unless you use **Add
-existing folder** yourself.
+ProjMap reads `state.json` (and falls back to `state.json.bak`) and shows
+every project in a read-only section on the home screen: the local folders
+with **Open folder**, **Copy path**, **New chat** and optional **Show sizes**,
+and the cloud projects as a compact list. It uses only the name, location
+and path, and it also scans `local-projects/` so a broken index never hides
+a folder. ProjMap never moves these folders and never adds them to your map
+unless you use **Add existing folder** yourself.
 
 See also: [Why ProjMap](why-projmap.html).

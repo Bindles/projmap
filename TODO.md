@@ -5,7 +5,9 @@
 - [x] Show "no git" / "no remote" on cards; offer one-key git setup.
 - [x] Allow spaces in quick jump and search (project names with spaces).
 - [x] Show per-project disk size for large Freebuff Desktop folders.
-- [ ] Check the card home, project page, add-folder panel and Freebuff Desktop section on screen; fix layout issues.
-- [ ] Test the hidden lock strip on a real folder when the user asks.
+- [x] Check the card home, project page, add-folder panel and Freebuff Desktop section on screen; fixed layout issues.
+- [x] Show all Freebuff Desktop projects: local folders and cloud projects, with a fallback to state.json.bak.
+- [x] Fix Freebuff Desktop section layout and project page two-column card widths.
+- [ ] Test the hidden lock strip on a real folder when the user asks (covered on temp folders in tests).
 - [x] Add a "Copy path" button to Freebuff Desktop rows (optional).
-- [ ] Add real screenshots to the website (optional).
+- [x] Add real screenshots to the website (docs/screenshots/).

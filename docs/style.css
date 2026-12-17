@@ -201,6 +201,17 @@ h3 { font-size: 18px; margin: 26px 0 8px; }
 .pcard .next::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--green); flex: none; }
 .pcard .next.warn::before { background: var(--yellow); }
 
+.shots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.shots figure { margin: 0; }
+.shots img {
+  display: block;
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+}
+.shots figcaption { color: var(--dim); font-size: 12px; margin-top: 8px; line-height: 1.4; }
+
 .split { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: start; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
@@ -274,6 +285,7 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
   .mock { grid-template-columns: 1fr; }
   .mock-side { flex-direction: row; flex-wrap: wrap; align-items: center; border-right: none; border-bottom: 1px solid var(--border); }
   .mock-cards { grid-template-columns: 1fr; }
+  .shots { grid-template-columns: 1fr; }
   .mock-side .mock-nav, .mock-side .mock-btn { display: none; }
   header.top .wrap { flex-wrap: wrap; }
   nav.links { flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
