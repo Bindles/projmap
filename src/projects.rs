@@ -1,0 +1,488 @@
+//! Local project registry ("the map"), project creation, git info and checks.
+//! The map file lives inside the projects root (`<root>/.projmap.json`), so it
+//! does not depend on any login, account or tool config.
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const MAP_FILE_NAME: &str = ".projmap.json";
+
+pub const AGENTS_STUB: &str = "# Rules for AI agents\n\n\
+- One project = this folder = one git repo.\n\
+- Update README.md when the setup or run steps change.\n\
+- Keep open tasks in TODO.md.\n\
+- Commit small changes with clear messages.\n\
+- Never move this folder without asking.\n";
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Project {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub created_unix: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct MapFile {
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub root: String,
+    #[serde(default)]
+    pub projects: Vec<Project>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Registry {
+    pub root: PathBuf,
+    pub map_file: PathBuf,
+    pub projects: Vec<Project>,
+}
+
+#[derive(Clone, Debug)]
+pub struct GitInfo {
+    pub is_repo: bool,
+    pub branch: String,
+    /// GitHub (or other remote) web link, empty when there is no remote.
+    pub github: String,
+    /// Last commit subject from the git reflog, empty when unknown.
+    pub last_commit: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Checks {
+    pub readme: bool,
+    pub agents: bool,
+    pub todo: bool,
+    pub git: bool,
+}
+
+impl Checks {
+    pub fn all_ok(&self) -> bool {
+        self.readme && self.agents && self.todo && self.git
+    }
+}
+
+pub fn default_root() -> PathBuf {
+    if let Ok(r) = std::env::var("PROJMAP_ROOT") {
+        if !r.trim().is_empty() {
+            return PathBuf::from(r);
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join("Projects")
+}
+
+pub fn validate_name(name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Type a project name.".into());
+    }
+    if name.len() > 48 {
+        return Err("Name is too long (max 48 characters).".into());
+    }
+    if name.starts_with('.') {
+        return Err("Name cannot start with a dot.".into());
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err("Use only letters, digits, '-', '_' or '.'.".into());
+    }
+    Ok(())
+}
+
+/// Turn a git remote URL into a browsable https link (GitHub links for GitHub).
+pub fn gh_link(url: &str) -> String {
+    let u = url.trim().trim_end_matches('/');
+    if u.is_empty() {
+        return String::new();
+    }
+    let rest = u
+        .strip_prefix("git@github.com:")
+        .or_else(|| u.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| u.strip_prefix("https://github.com/"))
+        .or_else(|| u.strip_prefix("http://github.com/"))
+        .or_else(|| u.strip_prefix("https://www.github.com/"));
+    match rest {
+        Some(r) => format!("https://github.com/{}", r.trim_end_matches(".git")),
+        None => u.to_string(),
+    }
+}
+
+pub fn parse_origin_url(cfg: &str) -> String {
+    let mut in_origin = false;
+    let mut fallback = String::new();
+    for line in cfg.lines() {
+        let l = line.trim();
+        if l.starts_with('[') && l.ends_with(']') {
+            let sec = &l[1..l.len() - 1];
+            in_origin = sec.eq_ignore_ascii_case("remote \"origin\"");
+            continue;
+        }
+        if let Some((k, v)) = l.split_once('=') {
+            if k.trim().eq_ignore_ascii_case("url") {
+                let u = v.trim().trim_matches('"').to_string();
+                if in_origin {
+                    return u;
+                }
+                if fallback.is_empty() {
+                    fallback = u;
+                }
+            }
+        }
+    }
+    fallback
+}
+
+/// `.git` can be a folder, or a file that points to another folder (worktrees).
+fn git_dir(path: &Path) -> Option<PathBuf> {
+    let dot_git = path.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    let text = fs::read_to_string(&dot_git).ok()?;
+    let target = text.trim().strip_prefix("gitdir:")?.trim();
+    let dir = PathBuf::from(target);
+    if dir.is_absolute() {
+        Some(dir)
+    } else {
+        Some(path.join(dir))
+    }
+}
+
+pub fn git_info(path: &Path) -> GitInfo {
+    let git_dir = match git_dir(path) {
+        Some(d) => d,
+        None => {
+            return GitInfo {
+                is_repo: false,
+                branch: String::new(),
+                github: String::new(),
+                last_commit: String::new(),
+            };
+        }
+    };
+    let branch = fs::read_to_string(git_dir.join("HEAD"))
+        .map(|s| s.trim().to_string())
+        .map(|s| match s.strip_prefix("ref: refs/heads/") {
+            Some(b) => b.to_string(),
+            None => s.chars().take(7).collect(),
+        })
+        .unwrap_or_default();
+    let cfg = fs::read_to_string(git_dir.join("config")).unwrap_or_default();
+    let remote = parse_origin_url(&cfg);
+    let last_commit = fs::read_to_string(git_dir.join("logs").join("HEAD"))
+        .ok()
+        .and_then(|log| {
+            log.lines()
+                .last()
+                .and_then(|line| line.split_once('\t'))
+                .map(|(_, msg)| msg.trim().to_string())
+        })
+        .unwrap_or_default();
+    GitInfo {
+        is_repo: true,
+        branch,
+        github: gh_link(&remote),
+        last_commit,
+    }
+}
+
+pub fn checks(path: &Path) -> Checks {
+    Checks {
+        readme: path.join("README.md").is_file(),
+        agents: path.join("AGENTS.md").is_file(),
+        todo: path.join("TODO.md").is_file(),
+        git: path.join(".git").exists(),
+    }
+}
+
+fn readme_stub(name: &str) -> String {
+    format!("# {name}\n\nWhat it is:\n\nHow to run it:\n\nGitHub:\n")
+}
+
+fn todo_stub() -> &'static str {
+    "# TODO\n\n- [ ] First task\n"
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|e| format!("git not found: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {} failed: {}",
+            args.first().copied().unwrap_or(""),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Add any missing structure files (never overwrites existing ones).
+/// Returns the list of names that were added. Makes a commit of only those files.
+pub fn ensure_structure(path: &Path, name: &str) -> Result<Vec<String>, String> {
+    let mut added: Vec<String> = Vec::new();
+    let readme = path.join("README.md");
+    if !readme.exists() {
+        fs::write(&readme, readme_stub(name)).map_err(|e| format!("Cannot write README.md: {e}"))?;
+        added.push("README.md".into());
+    }
+    let agents = path.join("AGENTS.md");
+    if !agents.exists() {
+        fs::write(&agents, AGENTS_STUB).map_err(|e| format!("Cannot write AGENTS.md: {e}"))?;
+        added.push("AGENTS.md".into());
+    }
+    let todo = path.join("TODO.md");
+    if !todo.exists() {
+        fs::write(&todo, todo_stub()).map_err(|e| format!("Cannot write TODO.md: {e}"))?;
+        added.push("TODO.md".into());
+    }
+    if !path.join(".git").exists() {
+        run_git(path, &["init", "-q"])?;
+        added.push(".git".into());
+    }
+        let files: Vec<&str> = added
+        .iter()
+        .map(|s| s.as_str())
+        .filter(|s| *s != ".git")
+        .collect();
+    if !files.is_empty() {
+        let mut add_args = vec!["add"];
+        add_args.extend(files.iter().copied());
+        run_git(path, &add_args)?;
+        // A missing git identity is not fatal for the project.
+        let _ = run_git(path, &["commit", "-q", "-m", "Update project structure"]);
+    }
+    Ok(added)
+}
+
+impl Registry {
+    pub fn load() -> Registry {
+        Self::load_from(default_root())
+    }
+
+    pub fn load_from(root: PathBuf) -> Registry {
+        let _ = fs::create_dir_all(&root);
+        let map_file = root.join(MAP_FILE_NAME);
+        let mut projects: Vec<Project> = Vec::new();
+        if let Ok(text) = fs::read_to_string(&map_file) {
+            if let Ok(map) = serde_json::from_str::<MapFile>(&text) {
+                projects = map.projects;
+            }
+        }
+        let mut changed = false;
+
+        // Drop entries whose folder is gone.
+        let before = projects.len();
+        projects.retain(|p| Path::new(&p.path).is_dir());
+        if projects.len() != before {
+            changed = true;
+        }
+
+        // Pick up project folders that exist on disk but are not in the map yet.
+        if let Ok(rd) = fs::read_dir(&root) {
+            let mut found: Vec<Project> = Vec::new();
+            for ent in rd.flatten() {
+                let path = ent.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let name = match path.file_name().and_then(|n| n.to_str()) {
+                    Some(n) if !n.starts_with('.') => n.to_string(),
+                    _ => continue,
+                };
+                let looks_like_project = path.join(".git").exists()
+                    || path.join("README.md").is_file()
+                    || path.join("AGENTS.md").is_file();
+                if !looks_like_project {
+                    continue;
+                }
+                let path_str = path.to_string_lossy().to_string();
+                if !projects.iter().any(|p| p.path == path_str) {
+                    found.push(Project {
+                        name,
+                        path: path_str,
+                        created_unix: 0,
+                    });
+                }
+            }
+            if !found.is_empty() {
+                projects.extend(found);
+                changed = true;
+            }
+        }
+
+        projects.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        let reg = Registry {
+            root,
+            map_file,
+            projects,
+        };
+        if changed {
+            reg.save();
+        }
+        reg
+    }
+
+    pub fn save(&self) {
+        let map = MapFile {
+            version: 1,
+            root: self.root.to_string_lossy().to_string(),
+            projects: self.projects.clone(),
+        };
+        if let Ok(text) = serde_json::to_string_pretty(&map) {
+            let _ = fs::write(&self.map_file, text + "\n");
+        }
+    }
+
+    /// Make a new project folder: git repo + README.md + AGENTS.md + TODO.md,
+    /// then add it to the map.
+    pub fn create_project(&mut self, raw_name: &str) -> Result<Project, String> {
+        let name = raw_name.trim();
+        validate_name(name)?;
+        let dir = self.root.join(name);
+        if dir.exists() {
+            return Err(format!("Folder already exists: {}", dir.display()));
+        }
+        fs::create_dir_all(&dir).map_err(|e| format!("Cannot create folder: {e}"))?;
+        let project = Project {
+            name: name.to_string(),
+            path: dir.to_string_lossy().to_string(),
+            created_unix: unix_now(),
+        };
+        if let Err(e) = ensure_structure(&dir, name) {
+            // Do not leave a half-made project folder behind.
+            let _ = fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+        self.projects.push(project.clone());
+        self.projects
+            .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        self.save();
+        Ok(project)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "projmap-test-{}-{}-{}",
+            tag,
+            std::process::id(),
+            unix_now()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn names_are_validated() {
+        assert!(validate_name("projmap").is_ok());
+        assert!(validate_name("my-app_2.0").is_ok());
+        assert!(validate_name("").is_err());
+        assert!(validate_name("..hidden").is_err());
+        assert!(validate_name("has space").is_err());
+        assert!(validate_name("a/b").is_err());
+    }
+
+    #[test]
+    fn github_links_are_normalised() {
+        assert_eq!(
+            gh_link("git@github.com:me/demo.git"),
+            "https://github.com/me/demo"
+        );
+        assert_eq!(
+            gh_link("https://github.com/me/demo.git"),
+            "https://github.com/me/demo"
+        );
+        assert_eq!(
+            gh_link("ssh://git@github.com/me/demo.git"),
+            "https://github.com/me/demo"
+        );
+        assert_eq!(gh_link("https://gitlab.com/me/demo"), "https://gitlab.com/me/demo");
+        assert_eq!(gh_link(""), "");
+    }
+
+    #[test]
+    fn origin_url_is_parsed() {
+        let cfg = "[remote \"upstream\"]\nurl = https://example.com/up\n[remote \"origin\"]\nurl = git@github.com:me/demo.git\n";
+        assert_eq!(parse_origin_url(cfg), "git@github.com:me/demo.git");
+    }
+
+    #[test]
+    fn create_project_writes_structure_and_map() {
+        let root = temp_root("create");
+        let mut reg = Registry::load_from(root.clone());
+        let p = reg.create_project("demo").expect("create project");
+        let dir = Path::new(&p.path);
+        assert!(dir.join("README.md").is_file());
+        assert!(dir.join("AGENTS.md").is_file());
+        assert!(dir.join("TODO.md").is_file());
+        assert!(dir.join(".git").is_dir());
+        assert!(reg.map_file.is_file());
+        let text = fs::read_to_string(&reg.map_file).unwrap();
+        assert!(text.contains("demo"));
+
+        let info = git_info(dir);
+        assert!(info.is_repo);
+        assert!(!info.branch.is_empty());
+        assert!(checks(dir).all_ok());
+
+        // Reloading from the map file finds the project.
+        let again = Registry::load_from(root.clone());
+        assert_eq!(again.projects.len(), 1);
+        assert_eq!(again.projects[0].name, "demo");
+
+        // Creating the same name again is refused.
+        let mut again = again;
+        assert!(again.create_project("demo").is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn structure_repair_only_adds_missing_files() {
+        let root = temp_root("repair");
+        let mut reg = Registry::load_from(root.clone());
+        let p = reg.create_project("fixme").unwrap();
+        let dir = Path::new(&p.path);
+        fs::write(dir.join("README.md"), "custom readme\n").unwrap();
+        fs::remove_file(dir.join("TODO.md")).unwrap();
+
+        let added = ensure_structure(dir, "fixme").unwrap();
+        assert_eq!(added, vec!["TODO.md".to_string()]);
+        assert_eq!(fs::read_to_string(dir.join("README.md")).unwrap(), "custom readme\n");
+        assert!(checks(dir).all_ok());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn existing_folders_are_synced_into_map() {
+        let root = temp_root("sync");
+        fs::create_dir_all(root.join("manual")).unwrap();
+        fs::write(root.join("manual").join("README.md"), "# manual\n").unwrap();
+        let reg = Registry::load_from(root.clone());
+        assert_eq!(reg.projects.len(), 1);
+        assert_eq!(reg.projects[0].name, "manual");
+        let _ = fs::remove_dir_all(&root);
+    }
+}

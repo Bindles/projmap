@@ -1,0 +1,15 @@
+[package]
+name = "projmap"
+version = "0.1.0"
+edition = "2021"
+description = "Light GPUI app that keeps a simple local map of coding projects"
+
+[dependencies]
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 2
+strip = true
