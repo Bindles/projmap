@@ -23,6 +23,12 @@ pub struct Project {
     pub path: String,
     #[serde(default)]
     pub created_unix: u64,
+    /// How many times the project was opened or launched (for quick jump).
+    #[serde(default)]
+    pub visits: u64,
+    /// Last time the project was opened or launched (unix seconds).
+    #[serde(default)]
+    pub last_opened_unix: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -318,6 +324,8 @@ impl Registry {
                         name,
                         path: path_str,
                         created_unix: 0,
+                        visits: 0,
+                        last_opened_unix: 0,
                     });
                 }
             }
@@ -350,6 +358,23 @@ impl Registry {
         }
     }
 
+    /// Mark a project as used now (for the frecency quick jump).
+    pub fn touch(&mut self, path: &str) {
+        let now = unix_now();
+        let mut changed = false;
+        for p in &mut self.projects {
+            if p.path == path {
+                p.visits = p.visits.saturating_add(1);
+                p.last_opened_unix = now;
+                changed = true;
+                break;
+            }
+        }
+        if changed {
+            self.save();
+        }
+    }
+
     /// Make a new project folder: git repo + README.md + AGENTS.md + TODO.md,
     /// then add it to the map.
     pub fn create_project(&mut self, raw_name: &str) -> Result<Project, String> {
@@ -364,6 +389,8 @@ impl Registry {
             name: name.to_string(),
             path: dir.to_string_lossy().to_string(),
             created_unix: unix_now(),
+            visits: 0,
+            last_opened_unix: 0,
         };
         if let Err(e) = ensure_structure(&dir, name) {
             // Do not leave a half-made project folder behind.
@@ -376,6 +403,35 @@ impl Registry {
         self.save();
         Ok(project)
     }
+}
+
+/// Read the Freebuff Desktop account lock id from `.freebuff/project-id`.
+pub fn freebuff_lock(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path.join(".freebuff").join("project-id")).ok()?;
+    let id = text.trim().to_string();
+    if id.is_empty() {
+        None
+    } else {
+        Some(id)
+    }
+}
+
+/// Remove `.freebuff/project-id` so the folder is not tied to a Freebuff
+/// Desktop account. The `.freebuff` folder goes too when it becomes empty.
+/// Other files in the folder and the desktop app data are not changed.
+pub fn strip_freebuff_lock(path: &Path) -> Result<bool, String> {
+    let dir = path.join(".freebuff");
+    let file = dir.join("project-id");
+    if !file.exists() {
+        return Ok(false);
+    }
+    fs::remove_file(&file).map_err(|e| format!("Cannot remove .freebuff/project-id: {e}"))?;
+    if let Ok(mut rd) = fs::read_dir(&dir) {
+        if rd.next().is_none() {
+            let _ = fs::remove_dir(&dir);
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -483,6 +539,44 @@ mod tests {
         let reg = Registry::load_from(root.clone());
         assert_eq!(reg.projects.len(), 1);
         assert_eq!(reg.projects[0].name, "manual");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn touch_updates_frecency_in_map() {
+        let root = temp_root("touch");
+        let mut reg = Registry::load_from(root.clone());
+        let p = reg.create_project("busy").unwrap();
+        reg.touch(&p.path);
+        reg.touch(&p.path);
+        let again = Registry::load_from(root.clone());
+        let saved = again
+            .projects
+            .iter()
+            .find(|q| q.path == p.path)
+            .expect("saved project");
+        assert_eq!(saved.visits, 2);
+        assert!(saved.last_opened_unix > 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn freebuff_lock_is_found_and_stripped() {
+        let root = temp_root("lock");
+        let dir = root.join("locked");
+        fs::create_dir_all(dir.join(".freebuff")).unwrap();
+        fs::write(dir.join(".freebuff").join("project-id"), "abc-123\n").unwrap();
+        assert_eq!(freebuff_lock(&dir), Some("abc-123".to_string()));
+        assert_eq!(strip_freebuff_lock(&dir), Ok(true));
+        assert_eq!(freebuff_lock(&dir), None);
+        assert!(!dir.join(".freebuff").exists());
+        assert_eq!(strip_freebuff_lock(&dir), Ok(false));
+        // Other files in .freebuff are kept.
+        fs::create_dir_all(dir.join(".freebuff")).unwrap();
+        fs::write(dir.join(".freebuff").join("project-id"), "x\n").unwrap();
+        fs::write(dir.join(".freebuff").join("keep.txt"), "keep\n").unwrap();
+        assert_eq!(strip_freebuff_lock(&dir), Ok(true));
+        assert!(dir.join(".freebuff").join("keep.txt").is_file());
         let _ = fs::remove_dir_all(&root);
     }
 }

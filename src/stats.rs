@@ -70,9 +70,12 @@ pub struct ProjectStats {
     pub is_repo: bool,
     pub branches: u64,
     pub born_ts: u64,
-    pub last_ts: u64,
     pub recent_log: Vec<CommitInfo>,
     pub largest_files: Vec<(String, u64)>,
+    /// Cached: README.md, AGENTS.md, TODO.md and .git all exist.
+    pub all_ok: bool,
+    /// Cached: the repo has a remote link (GitHub or other).
+    pub has_github: bool,
 }
 
 impl ProjectStats {
@@ -437,6 +440,7 @@ pub fn project_stats(path: &Path) -> ProjectStats {
     let chk = checks(path);
     let info = git_info(path);
     let has_github = info.is_repo && !info.github.is_empty();
+    let all_ok = chk.all_ok();
     let scanned = scan_tree(path);
 
     let mut commits = 0u64;
@@ -518,10 +522,6 @@ pub fn project_stats(path: &Path) -> ProjectStats {
         readme_bytes,
     );
 
-    let last_ts = stamps.iter().max().copied().unwrap_or_else(|| {
-        recent_log.iter().map(|c| c.ts).max().unwrap_or(0)
-    });
-
     ProjectStats {
         files: scanned.files,
         dirs: scanned.dirs,
@@ -539,9 +539,10 @@ pub fn project_stats(path: &Path) -> ProjectStats {
         is_repo: info.is_repo,
         branches,
         born_ts,
-        last_ts,
         recent_log,
         largest_files: scanned.largest,
+        all_ok,
+        has_github,
     }
 }
 
@@ -709,9 +710,10 @@ mod tests {
             is_repo: false,
             branches: 0,
             born_ts: 0,
-            last_ts: 0,
             recent_log: vec![],
             largest_files: vec![],
+            all_ok: false,
+            has_github: false,
         };
         let b = ProjectStats {
             lines: 0,
