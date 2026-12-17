@@ -258,21 +258,36 @@ pub fn ensure_structure(path: &Path, name: &str) -> Result<Vec<String>, String> 
         fs::write(&todo, todo_stub()).map_err(|e| format!("Cannot write TODO.md: {e}"))?;
         added.push("TODO.md".into());
     }
+    let mut git_created = false;
     if !path.join(".git").exists() {
         run_git(path, &["init", "-q"])?;
         added.push(".git".into());
+        git_created = true;
     }
-        let files: Vec<&str> = added
+    let mut files: Vec<&str> = added
         .iter()
         .map(|s| s.as_str())
         .filter(|s| *s != ".git")
         .collect();
+    if git_created {
+        // A new repo needs a first commit even when the setup files already existed.
+        for f in ["README.md", "AGENTS.md", "TODO.md"] {
+            if !files.iter().any(|x| *x == f) && path.join(f).is_file() {
+                files.push(f);
+            }
+        }
+    }
     if !files.is_empty() {
         let mut add_args = vec!["add"];
         add_args.extend(files.iter().copied());
         run_git(path, &add_args)?;
         // A missing git identity is not fatal for the project.
-        let _ = run_git(path, &["commit", "-q", "-m", "Update project structure"]);
+        let msg = if git_created {
+            "Initial commit"
+        } else {
+            "Update project structure"
+        };
+        let _ = run_git(path, &["commit", "-q", "-m", msg]);
     }
     Ok(added)
 }
@@ -403,6 +418,122 @@ impl Registry {
         self.save();
         Ok(project)
     }
+
+    /// Link an existing folder into the map without moving or changing it.
+    pub fn add_existing(&mut self, raw: &str) -> Result<Project, String> {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return Err("Type a folder path.".into());
+        }
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        let expanded = if raw == "~" {
+            PathBuf::from(&home)
+        } else if let Some(rest) = raw.strip_prefix("~/") {
+            PathBuf::from(&home).join(rest)
+        } else {
+            PathBuf::from(raw)
+        };
+        let abs = if expanded.is_absolute() {
+            expanded
+        } else {
+            self.root.join(expanded)
+        };
+        let path = fs::canonicalize(&abs)
+            .map_err(|_| format!("No such folder: {}", abs.display()))?;
+        if !path.is_dir() {
+            return Err(format!("Not a folder: {}", path.display()));
+        }
+        let path_str = path.to_string_lossy().to_string();
+        if let Some(p) = self.projects.iter().find(|p| p.path == path_str) {
+            return Ok(p.clone());
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("project")
+            .to_string();
+        let project = Project {
+            name,
+            path: path_str,
+            created_unix: unix_now(),
+            visits: 0,
+            last_opened_unix: 0,
+        };
+        self.projects.push(project.clone());
+        self.projects
+            .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        self.save();
+        Ok(project)
+    }
+}
+
+/// One local project from Freebuff Desktop (read-only, never added to the map).
+#[derive(Clone, Debug)]
+pub struct FreebuffLocal {
+    pub name: String,
+    pub path: String,
+}
+
+pub fn freebuff_state_path() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home)
+        .join(".config")
+        .join("freebuff-desktop")
+        .join("state.json")
+}
+
+/// Read local Freebuff Desktop projects from its state index (read-only).
+/// Only `name`, `location` and the folder path are used. Cloud projects,
+/// account ids and tokens are ignored. Returns an empty list if the file is
+/// missing or not valid JSON.
+pub fn freebuff_local_projects(state_path: &Path) -> Vec<FreebuffLocal> {
+    let text = match fs::read_to_string(state_path) {
+        Ok(t) => t,
+        Err(_) => return Vec::new(),
+    };
+    let value: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    let mut out: Vec<FreebuffLocal> = Vec::new();
+    if let Some(map) = value.get("projects").and_then(|p| p.as_object()) {
+        for (path, rec) in map {
+            let location = rec.get("location").and_then(|l| l.as_str()).unwrap_or("");
+            if location != "local" {
+                continue;
+            }
+            if !Path::new(path).is_dir() {
+                continue;
+            }
+            let name = rec
+                .get("name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let name = if name.is_empty() {
+                Path::new(path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("project")
+                    .to_string()
+            } else {
+                name
+            };
+            out.push(FreebuffLocal {
+                name,
+                path: path.clone(),
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then(a.path.cmp(&b.path))
+    });
+    out
 }
 
 /// Read the Freebuff Desktop account lock id from `.freebuff/project-id`.
@@ -577,6 +708,85 @@ mod tests {
         fs::write(dir.join(".freebuff").join("keep.txt"), "keep\n").unwrap();
         assert_eq!(strip_freebuff_lock(&dir), Ok(true));
         assert!(dir.join(".freebuff").join("keep.txt").is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn add_existing_links_folder_without_moving() {
+        let root = temp_root("add");
+        let outside = temp_root("outside");
+        let folder = outside.join("my-app");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("README.md"), "# my-app\n").unwrap();
+        let mut reg = Registry::load_from(root.clone());
+        let p = reg.add_existing(&folder.to_string_lossy()).unwrap();
+        assert_eq!(p.name, "my-app");
+        assert!(Path::new(&p.path).is_dir());
+        assert!(Path::new(&p.path).join("README.md").is_file());
+        assert!(folder.is_dir());
+        // Adding the same folder again returns the same entry, no duplicate.
+        let again = reg.add_existing(&folder.to_string_lossy()).unwrap();
+        assert_eq!(again.path, p.path);
+        assert_eq!(reg.projects.len(), 1);
+        assert!(reg.map_file.is_file());
+        // Missing folder is refused.
+        assert!(reg.add_existing("/no/such/folder/here").is_err());
+        assert!(reg.add_existing("  ").is_err());
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn ensure_structure_starts_repo_for_existing_files() {
+        let root = temp_root("gitinit");
+        let dir = root.join("plain");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("README.md"), "# plain\n").unwrap();
+        fs::write(dir.join("AGENTS.md"), "rules\n").unwrap();
+        fs::write(dir.join("TODO.md"), "# TODO\n").unwrap();
+        let added = ensure_structure(&dir, "plain").unwrap();
+        assert!(added.contains(&".git".to_string()));
+        assert!(dir.join(".git").is_dir());
+        let info = git_info(&dir);
+        assert!(info.is_repo);
+        assert!(info.last_commit.contains("Initial commit"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn freebuff_state_reads_only_local_projects() {
+        let root = temp_root("desk");
+        fs::create_dir_all(&root).unwrap();
+        let a = root.join("local-a");
+        let b = root.join("local-b");
+        let cloud = root.join("cloud-x");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::create_dir_all(&cloud).unwrap();
+        let state = root.join("state.json");
+        let json = format!(
+            r#"{{
+              "projects": {{
+                "{}": {{"name": "Rails of UI", "location": "local", "accountId": "secret"}},
+                "{}": {{"name": "", "location": "local"}},
+                "{}": {{"name": "Cloud One", "location": "cloud"}}
+              }},
+              "authSessions": {{"token": "do-not-read"}}
+            }}"#,
+            a.to_string_lossy(),
+            b.to_string_lossy(),
+            cloud.to_string_lossy()
+        );
+        fs::write(&state, json).unwrap();
+        let list = freebuff_local_projects(&state);
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().any(|p| p.name == "Rails of UI" && p.path == a.to_string_lossy()));
+        assert!(list.iter().any(|p| p.name == "local-b" && p.path == b.to_string_lossy()));
+        assert!(list.iter().all(|p| p.path != cloud.to_string_lossy()));
+        // Missing or broken file gives an empty list, not a panic.
+        assert!(freebuff_local_projects(&root.join("missing.json")).is_empty());
+        fs::write(&state, "not json").unwrap();
+        assert!(freebuff_local_projects(&state).is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 }

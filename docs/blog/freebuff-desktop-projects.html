@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Where Freebuff Desktop keeps your projects</title>
+  <meta name="description" content="The real local folders live under ~/.config/freebuff-desktop/local-projects/<uuid>/. Here is the map of that folder and how to find your code.">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="../">
+      <span class="bars"><span class="b1"></span><span class="b2"></span><span class="b3"></span></span>
+      PROJMAP
+    </a>
+    <nav class="links">
+      <a href="../#features">Features</a>
+      <a href="../#desktop">Freebuff Desktop</a>
+      <a href="../#keys">Keys</a>
+      <a href="./">Blog</a>
+      <a href="https://github.com/Bindles/projmap">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="post">
+  <a class="back" href="./">← Blog</a>
+  <h1>Where Freebuff Desktop keeps your projects</h1>
+  <p class="meta">DEC 16, 2026 · GUIDE · <a href="freebuff-desktop-projects.md">Markdown version</a></p>
+
+  <p>You open Freebuff Desktop, see a project, then open your file manager and
+    cannot find it. The reason is simple: Freebuff Desktop does not store local
+    projects in <code>~/Projects</code>. It keeps them in its own config folder, under a UUID
+    folder name.</p>
+
+  <p>Everything lives under:</p>
+  <pre>~/.config/freebuff-desktop/</pre>
+
+  <h2>The folder map</h2>
+  <table>
+    <tr><th>Path</th><th>What it holds</th></tr>
+    <tr><td><code>local-projects/&lt;uuid&gt;/</code></td><td>The real local project folders. The folder name is a UUID, not the project name. These hold real code.</td></tr>
+    <tr><td><code>cloud-projects/&lt;hash&gt;/</code></td><td>Only empty <code>.freebuff/</code> stubs for cloud projects. The code lives on codebuff.com, not on this machine.</td></tr>
+    <tr><td><code>projects/&lt;hash&gt;-&lt;uuid&gt;/</code></td><td>Per-project chat state: <code>project.json</code> and <code>desktop-v2.db</code>. No source code here.</td></tr>
+    <tr><td><code>state.json</code></td><td>The index. Maps each folder path to its real name, location and account.</td></tr>
+    <tr><td><code>~/.config/Freebuff/</code></td><td>The Electron / Chromium browser cache only. Nothing useful here.</td></tr>
+  </table>
+
+  <h2>How to find a project by name</h2>
+  <p>Open <code>state.json</code> and look for projects with <code>"location": "local"</code>:</p>
+  <pre>jq -r '.projects | to_entries[] | select(.value.location=="local") | "\(.value.name) | \(.key)"' \
+  ~/.config/freebuff-desktop/state.json</pre>
+  <p>The left side is the project name you see in the app. The right side is the
+    real folder. To jump there:</p>
+  <pre>cd "$(jq -r '.projects | to_entries[] | select(.value.location=="local" and .value.name=="Port") | .key' \
+  ~/.config/freebuff-desktop/state.json)"</pre>
+
+  <h2>Local projects found on this machine</h2>
+  <table>
+    <tr><th>Name</th><th>Folder under <code>local-projects/</code></th><th>Size</th><th>Git</th></tr>
+    <tr><td><code>2pc21</code></td><td><code>c69746be-78b9-4a62-85fd-7cbf0537c14f</code></td><td>8 KB</td><td>no (empty)</td></tr>
+    <tr><td><code>comm</code></td><td><code>74d22de3-fc91-4dc2-992c-a0a45e63cf19</code></td><td>12 KB</td><td>no</td></tr>
+    <tr><td><code>freebuff-bindles</code></td><td><code>cd60cb15-f37b-4a10-af3b-f9fe26b6e353</code></td><td>409 MB</td><td>no</td></tr>
+    <tr><td><code>freebuff-xl</code></td><td><code>002f4d81-a92d-4498-a9c2-420ddab5ad21</code></td><td>7.1 GB</td><td>no</td></tr>
+    <tr><td><code>Port</code></td><td><code>4f87bbd4-d6a9-4ca5-b0a9-0b8c90f23cc0</code></td><td>7.6 GB</td><td>yes</td></tr>
+    <tr><td><code>rails-of-ui</code></td><td><code>1f04b089-44c6-4d45-b9c6-eb0e1bc4078c</code></td><td>18 GB</td><td>no</td></tr>
+    <tr><td><code>Spagent</code></td><td><code>60787210-5d2b-4645-88df-edf26a55a2b6</code></td><td>7.3 GB</td><td>no</td></tr>
+  </table>
+
+  <p>Most of them are not git repos. The biggest ones take 7 to 18 GB, mostly
+    dependencies and build output.</p>
+
+  <h2>The <code>.freebuff/project-id</code> lock file</h2>
+  <p>Each local project folder has a small file:</p>
+  <pre>&lt;project&gt;/.freebuff/project-id</pre>
+  <p>It holds a UUID. That id ties the folder to a Freebuff Desktop project and
+    account. ProjMap has a hidden panel for it: open a project page and press
+    <code>Ctrl+Shift+U</code>. It shows the id and can strip only that file (and the
+    <code>.freebuff</code> folder if it becomes empty). Desktop app data outside the folder
+    is not changed.</p>
+
+  <h2>What ProjMap does with this</h2>
+  <p>ProjMap reads <code>state.json</code> and shows the local projects in a read-only
+    section on the home screen. It uses only the name and folder path. You can
+    open the folder, start a chat there, or click <strong>Show sizes</strong>. ProjMap never
+    moves these folders and never adds them to your map unless you use <strong>Add
+    existing folder</strong> yourself.</p>
+
+  <p>See also: <a href="why-projmap.html">Why ProjMap</a>.</p>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>ProjMap v0.1.0 · Rust + GPUI</div>
+    <div><a href="https://github.com/Bindles/projmap">GitHub</a> · <a href="../">Home</a></div>
+  </div>
+</footer>
+</body>
+</html>

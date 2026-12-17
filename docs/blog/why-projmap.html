@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Why ProjMap: projects are not a file tree</title>
+  <meta name="description" content="One folder = one project = one git repo. Cards with plain words, a local map file, and a quick jump that learns what you open.">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="../">
+      <span class="bars"><span class="b1"></span><span class="b2"></span><span class="b3"></span></span>
+      PROJMAP
+    </a>
+    <nav class="links">
+      <a href="../#features">Features</a>
+      <a href="../#desktop">Freebuff Desktop</a>
+      <a href="../#keys">Keys</a>
+      <a href="./">Blog</a>
+      <a href="https://github.com/Bindles/projmap">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="post">
+  <a class="back" href="./">← Blog</a>
+  <h1>Why ProjMap: projects are not a file tree</h1>
+  <p class="meta">DEC 16, 2026 · DESIGN · <a href="why-projmap.md">Markdown version</a></p>
+
+  <p>A file manager tells you where files are. It does not tell you which project
+    needs you today. After a few months of side projects, the folder list turns
+    into a wall of names that all look the same. You forget why you stopped, what
+    you were about to do, and which repo was the one with uncommitted changes.</p>
+
+  <p>ProjMap is a small desktop app for the opposite idea:</p>
+
+  <blockquote>one folder = one project = one git repo.</blockquote>
+
+  <h2>Cards, not trees</h2>
+  <p>The home screen shows each project as a card. A card has:</p>
+  <ul>
+    <li>a health ring and a plain status: <code>Active this week</code>, <code>Uncommitted changes</code>, <code>No git repo</code>, <code>Needs setup</code>, <code>Resting</code>;</li>
+    <li>one next step in simple words;</li>
+    <li>a tiny 14-day activity chart;</li>
+    <li>a few numbers: files, lines, commits.</li>
+  </ul>
+  <p>The sidebar has four human views instead of a folder tree: <strong>All projects</strong>,
+    <strong>Needs a hand</strong>, <strong>On a roll</strong>, and <strong>Resting</strong>. Each view has a count. You
+    open the app and you see what needs you first.</p>
+
+  <h2>The numbers are simple on purpose</h2>
+  <p>The health score goes from 0 to 100. Setup files (<code>README.md</code>, <code>AGENTS.md</code>,
+    <code>TODO.md</code>, <code>.git</code>) give 40 points together. A remote link gives 15. Commits
+    and recent activity give the rest, plus a little for TODO progress and a
+    README that actually says something. It is not a grade. It is a nudge.</p>
+  <p>The scan is fast because it skips <code>.git</code>, <code>target</code>, <code>node_modules</code>, build
+    folders and binaries, stops after 4000 files, and caches every project's
+    stats in memory. Stats refresh on select, create, fix or <code>Ctrl+R</code>. The draw
+    loop does not read files.</p>
+
+  <h2>Quick jump that learns</h2>
+  <p>Press <code>Ctrl+K</code> or <code>Ctrl+P</code>. Type a few letters. ProjMap filters with a fuzzy
+    match and sorts by frecency: visits times three, plus a bonus for how recently
+    you opened the project. It works like <code>z</code>, but for your whole project list.
+    Names with spaces work too.</p>
+  <p>Every open, chat or terminal launch bumps the visit count in the map file.</p>
+
+  <h2>The map is your file</h2>
+  <p>Most tools hide your projects in an account or a database. ProjMap keeps a
+    plain JSON file in the projects root:</p>
+  <pre>~/Projects/.projmap.json</pre>
+  <p>It lists each project's name, path, visit count and last-open time. It does
+    not read any login or account config. Copy it to another machine, back it up,
+    or open it in an editor. Set <code>PROJMAP_ROOT</code> to point the app at another folder.</p>
+
+  <h2>One key for the boring parts</h2>
+  <p><code>Ctrl+N</code> makes a new project: folder, <code>git init</code>, <code>README.md</code>, <code>AGENTS.md</code>,
+    <code>TODO.md</code> and a first commit. <strong>Fix structure</strong> adds missing setup files
+    without overwriting anything. <strong>Add existing folder</strong> (<code>Ctrl+O</code>) links a
+    folder from anywhere on disk into the map without moving it.</p>
+
+  <h2>A hidden tool for an annoying lock</h2>
+  <p>Freebuff Desktop puts a <code>.freebuff/project-id</code> file inside each project folder.
+    That id ties the folder to a Freebuff Desktop account. Open a project page and
+    press <code>Ctrl+Shift+U</code> to see it. If you choose to strip it, ProjMap removes only
+    that id file (and the <code>.freebuff</code> folder if it becomes empty). It never touches
+    the desktop app's own data outside the folder.</p>
+
+  <h2>Built small</h2>
+  <p>ProjMap is Rust and GPUI, one binary, dark and calm, accent <code>#5cc8c8</code>. It runs
+    on Wayland and X11. There is no web service, no sync, no account. It is a
+    personal tool for a calm projects folder, published so you can read it, fork
+    it and change the rules.</p>
+
+  <p>Source and releases: <a href="https://github.com/Bindles/projmap">github.com/Bindles/projmap</a></p>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>ProjMap v0.1.0 · Rust + GPUI</div>
+    <div><a href="https://github.com/Bindles/projmap">GitHub</a> · <a href="../">Home</a></div>
+  </div>
+</footer>
+</body>
+</html>

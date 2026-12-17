@@ -1,29 +1,52 @@
-# projmap
+# ProjMap
 
-A light Rust + GPUI desktop app that manages the simple project structure:
-one folder = one project = one git repo.
+A light Rust + GPUI desktop app for the simple project system:
+
+**one folder = one project = one git repo.**
 
 It is made for humans, not for file trees. Projects are cards with plain
 words, grouped by how they feel, not by folder paths.
+
+- Website: https://bindles.github.io/projmap/
+- Blog: [Why ProjMap](https://bindles.github.io/projmap/blog/why-projmap.html)
+  and [Where Freebuff Desktop keeps projects](https://bindles.github.io/projmap/blog/freebuff-desktop-projects.html)
+- Developer notes: [NOTES.md](NOTES.md)
+- Task list: [TODO.md](TODO.md)
+
+ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
 
 ## What it does
 
 - **Cards, not a tree.** The home view shows each project as a card:
   health ring, a plain status ("Active this week", "Uncommitted changes",
-  "Needs setup", "Resting"), the next step, a small 14-day activity chart,
-  and a few key numbers.
+  "No git repo", "Needs setup", "Resting"), the next step, a small 14-day
+  activity chart, and a few key numbers. Cards with a git repo but no remote
+  show a `no remote` chip.
 - **Views in the sidebar**: All projects, Needs a hand, On a roll, Resting.
-  Each view has a count. Search cards with `/`.
+  Each view has a count. Search cards with `/` (spaces work: `rails of ui`).
 - **Quick jump (Ctrl+K or Ctrl+P)**: fuzzy search over all projects, sorted
   by frecency (how often and how recently you opened each one), like `z`.
-  Visit counts and last-opened times are saved in the map file.
+  Visit counts and last-opened times are saved in the map file. Names with
+  spaces work here too.
 - **Project page**: health ring and rank, stat tiles, language donut,
   14-day activity bars, setup file checks, TODO progress, history and
   GitHub, recent commits, largest files, buttons to open a Freebuff chat,
   terminal, folder, GitHub or copy the path.
-- **Create a project** with one name: folder, `git init`, `README.md`,
-  `AGENTS.md`, `TODO.md`, first commit. A celebration banner confirms it.
-- **Fix structure** adds missing setup files without overwriting anything.
+- **Create a project** with one name (`Ctrl+N`): folder, `git init`,
+  `README.md`, `AGENTS.md`, `TODO.md`, first commit. A celebration banner
+  confirms it.
+- **Add an existing folder** (`Ctrl+O` or the sidebar button): link a folder
+  that already lives somewhere else into the map. Nothing is moved, copied
+  or changed.
+- **Fix structure / Make a git repo**: adds missing setup files without
+  overwriting anything. On a folder with no git, it runs `git init` and
+  makes a first commit of `README.md`, `AGENTS.md` and `TODO.md` only.
+- **From Freebuff Desktop (read-only)**: shows the local Freebuff Desktop
+  projects found in `~/.config/freebuff-desktop/state.json` with their real
+  name and folder path. You can open the folder or start a chat there, and
+  "Show sizes" measures each folder on disk. ProjMap never moves these
+  folders and does not add them to your map. The section is hidden when
+  `state.json` is missing.
 - **Hidden lock tool**: open a project and press `Ctrl+Shift+U`. It shows
   `.freebuff/project-id` if present and can strip it, so the folder is not
   tied to an old Freebuff Desktop account. It removes only that id file
@@ -31,9 +54,12 @@ words, grouped by how they feel, not by folder paths.
   outside the folder is not touched.
 - **Local map file**: `~/Projects/.projmap.json` stores projects, visits
   and last-opened times. It lives in the projects root, not in any tool or
-  account config. The app also finds project folders on disk.
-- Stats skip `.git`, `target`, `node_modules`, build folders and binaries.
-  They are cached and only recomputed on select, create, fix or refresh.
+  account config. The app also finds project folders on disk that have
+  `.git`, `README.md` or `AGENTS.md`.
+- **Fast stats**: stats skip `.git`, `target`, `node_modules`, build folders
+  and binaries, stop after 4000 files, and are cached in memory. They are
+  only recomputed on select, create, add, fix or refresh. The draw loop does
+  not touch the disk for stats.
 
 ## Where Freebuff Desktop keeps projects
 
@@ -48,26 +74,103 @@ Freebuff Desktop saves its own projects under `~/.config/freebuff-desktop/`:
 - `state.json` maps each path to its real project name, location and
   account. That file is the index.
 
-ProjMap does not move or import these folders. See `NOTES.md` for the
-full list and developer notes.
+ProjMap does not move or import these folders. See [NOTES.md](NOTES.md) for
+the full list and developer notes, and the blog post
+[Where Freebuff Desktop keeps projects](https://bindles.github.io/projmap/blog/freebuff-desktop-projects.html).
 
 ## Keyboard
 
-- `/` search cards
-- `Ctrl+K` or `Ctrl+P` quick jump
-- `Ctrl+N` new project
-- `Ctrl+R` refresh from disk
-- `Ctrl+Shift+U` hidden Freebuff account lock tool (project page)
-- `Enter` create / open, `Esc` cancel / clear / go back
+| Key | Action |
+| --- | --- |
+| `/` | Search cards |
+| `Ctrl+K` or `Ctrl+P` | Quick jump palette |
+| `Ctrl+N` | New project |
+| `Ctrl+O` | Add existing folder |
+| `Ctrl+R` | Refresh from disk (also reloads the Freebuff Desktop list) |
+| `Ctrl+Shift+U` | Hidden Freebuff account lock tool (project page) |
+| `Enter` | Create / add / open |
+| `↑` `↓` | Move in quick jump |
+| `Esc` | Cancel, clear search, go back |
+
+## How the health score works
+
+Each project gets a score from 0 to 100:
+
+- Setup files: `README.md`, `AGENTS.md`, `TODO.md`, `.git` (10 each).
+- Remote link (GitHub or other): 15.
+- Commits: 5 for the first, 5 more at 5 commits, 10 more at 20 commits.
+- At least one commit in the last 14 days: 10.
+- TODO progress: up to 10, in proportion to done tasks.
+- `README.md` with at least 80 bytes: 5.
+
+Ranks: `BABY STEPS`, `SEEDLING`, `BUILDER`, `SHIP IT`, `LEGEND`.
+
+## The map file
+
+`~/Projects/.projmap.json` is plain JSON and is safe to read or copy:
+
+```json
+{
+  "version": 1,
+  "root": "/home/you/Projects",
+  "projects": [
+    {
+      "name": "projmap",
+      "path": "/home/you/Projects/projmap",
+      "created_unix": 1765830000,
+      "visits": 4,
+      "last_opened_unix": 1765900000
+    }
+  ]
+}
+```
+
+It does not depend on any login, account or tool config. Set `PROJMAP_ROOT`
+to use a different root folder:
+
+    PROJMAP_ROOT=/path/to/projects ./target/release/projmap
 
 ## Build and run
+
+Needs Rust (edition 2021), `git`, and for the chat/terminal buttons:
+`foot` and `xdg-open` (from `xdg-utils`). The window runs on Wayland or X11
+through GPUI.
 
     cd ~/Projects/projmap
     cargo build --release
     ./target/release/projmap
 
-Override the root folder with `PROJMAP_ROOT=/path`.
+Run in the background (for a quick manual check or from a script):
+
+    setsid -f ./target/release/projmap >/tmp/projmap.log 2>&1 </dev/null
+
+The desktop launcher lives at `~/.local/share/applications/projmap.desktop`.
 
 ## Test
 
-    cargo test
+    cargo test --release
+
+Tests use temp folders only. They never read or change your real home
+config or the Freebuff Desktop folders.
+
+## Project layout
+
+- `src/main.rs` — all GPUI UI, state, key handling, panels, cards, charts.
+- `src/projects.rs` — map file, disk sync, create, add existing, structure
+  fix, git info, frecency touch, Freebuff lock helpers, Freebuff Desktop
+  state reader.
+- `src/stats.rs` — file/language scan, activity, commits, TODO counts,
+  health score, disk size walk, formatting helpers.
+- `docs/` — the static website and blog (published with GitHub Pages).
+- `NOTES.md` — detailed developer handoff.
+- `TODO.md` — the current task list.
+
+## Limits and notes
+
+- The GUI has not been checked on screen by an agent. Layout or key
+  problems need a human look.
+- The hidden lock tool has not been run on a real project yet. Test it on
+  a folder you are happy to change.
+- `~/Work` and `~/Deebuff` are never scanned, moved or added to the map.
+- Freebuff Desktop cloud projects are listed nowhere in the map on
+  purpose: their code is not on this machine.

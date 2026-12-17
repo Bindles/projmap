@@ -4,23 +4,47 @@ Detailed handoff for the next dev session. Read this before you change code.
 
 ## State right now
 
+- Repo: https://github.com/Bindles/projmap (public), branch `main`.
+- Website: https://bindles.github.io/projmap/ (GitHub Pages from `docs/`).
+- Release: v0.1.0 with a Linux x86_64 tarball.
 - Build: `cargo build --release` is clean (no warnings).
-- Tests: `cargo test --release` -> 14 pass (9 in `projects.rs`, 6 in `stats.rs`, minus shared count).
+- Tests: `cargo test --release` -> 18 pass (11 in `projects.rs`, 7 in `stats.rs`).
 - Binary: `~/Projects/projmap/target/release/projmap`.
 - Launcher: `~/.local/share/applications/projmap.desktop`.
-- Last commit: `c0bf55d` on `main` (not pushed, `gh` is not logged in).
 - The GUI has **not** been checked on screen by an agent. The user must
   look at it and report layout or key problems.
 
+## What changed in the latest round
+
+- Read-only "From Freebuff Desktop" section on the home screen. Reads
+  `~/.config/freebuff-desktop/state.json` (only `name`, `location`, path),
+  lists `location == "local"` folders that exist on disk. Hidden when the
+  file is missing. Buttons: Open folder, New chat. "Show sizes" walks
+  folders without opening files (entry limit 250k each).
+- "+ Add existing folder" button and `Ctrl+O` panel: links a folder outside
+  `~/Projects` into the map. Nothing is moved, copied or changed.
+- Cards show "No git repo" when there is no `.git`, and a `no remote` chip
+  when a repo has no remote. Project page has "Make a git repo" when there
+  is no `.git`.
+- `ensure_structure` now makes an "Initial commit" of README/AGENTS/TODO
+  when it runs `git init`, even if those files already existed.
+- `/` search and quick jump accept spaces and `/` (limit 48 chars), so
+  names like "Rails of UI" match.
+- Detailed README, static website in `docs/`, two blog posts in
+  `docs/blog/` (each as `.md` and `.html`).
+
 ## Files
 
-- `src/main.rs` (~104 KB): all GPUI UI, state, key handling, panels, cards,
+- `src/main.rs` (~120 KB): all GPUI UI, state, key handling, panels, cards,
   charts. Do not add a framework on top. Keep it one file until it hurts.
-- `src/projects.rs` (~19 KB): map file (`~/Projects/.projmap.json`), disk
-  sync, `create_project`, `ensure_structure`, `git_info`, `touch` (frecency),
-  `freebuff_lock`, `strip_freebuff_lock`.
-- `src/stats.rs` (~20 KB): file/language scan, 14-day activity, recent
-  commits, largest files, TODO counts, health score, frecency helpers.
+- `src/projects.rs`: map file (`~/Projects/.projmap.json`), disk sync,
+  `create_project`, `add_existing`, `ensure_structure`, `git_info`, `touch`
+  (frecency), `freebuff_lock`, `strip_freebuff_lock`,
+  `freebuff_local_projects` (read-only state.json reader).
+- `src/stats.rs`: file/language scan, 14-day activity, recent commits,
+  largest files, TODO counts, health score, `dir_size`, frecency helpers.
+- `docs/`: website (`index.html`, `style.css`) and blog (`docs/blog/`).
+- `README.md`: user guide. `TODO.md`: task list.
 
 ## Rules that must not break
 
@@ -29,39 +53,49 @@ Detailed handoff for the next dev session. Read this before you change code.
 2. Never move `~/Work` or `~/Deebuff` projects. Never move or strip any
    real Freebuff project unless the user asks.
 3. The map file must stay account independent: `~/Projects/.projmap.json`
-   only. Never read login data to build it.
+   only. Never read login data to build it. The Freebuff Desktop reader
+   ignores `authSessions` and cloud projects.
 4. No project tree in the sidebar. Cards and plain words only.
 5. Stats are cached in `HashMap<String, ProjectStats>` and only recomputed
-   on select, create, repair, refresh. Keep the draw loop file-free.
+   on select, create, add, repair, refresh. Keep the draw loop file-free.
 6. Stats scan skips `.git`, `target`, `node_modules`, `.venv`, `venv`,
    `dist`, `build`, `.cache`, `__pycache__`, `.next`, `.idea`, `.vscode`,
    `vendor`, hidden files, binaries >1.5 MB. Budget is 4000 files.
+7. `dir_size` is only called from the "Show sizes" button, never in render.
 
 ## UI map (main.rs)
 
-- Sidebar: 4 views with counts: All projects, Needs a hand, On a roll,
-  Resting. Filter logic: `needs_hand` = `!all_ok || dirty`;
-  `OnRoll` = has commits in the last 7 days; `Resting` = neither.
-- Home: project cards (health ring, status text, next step, 14-day mini
-  activity chart, key numbers). Sort pills: Name, Health, Recent
-  (default Recent = frecency). `Ctrl+R` refreshes from disk.
+- Sidebar: + New Project, + Add existing folder, Quick jump, search box,
+  4 views with counts (All projects, Needs a hand, On a roll, Resting),
+  Refresh from disk, footer stats. Filter logic: `needs_hand` =
+  `!all_ok || dirty`; `OnRoll` = commits in the last 7 days; `Resting` =
+  neither.
+- Home: project cards (health ring, status chip, `no remote` chip when
+  needed, next step, 14-day mini activity chart, key numbers). Sort pills:
+  Name, Health, Recent (default Recent = frecency). `Ctrl+R` refreshes from
+  disk and reloads the Freebuff Desktop list.
+- "From Freebuff Desktop" section below the cards: read-only rows with
+  name, short path, optional size, Open folder, New chat. "Show sizes"
+  computes `dir_size` for each row and stores it in `desk_sizes`.
 - Quick jump palette (`Ctrl+K` / `Ctrl+P`): fuzzy match, sorted by
   frecency = `visits * 3 + recency bonus` (6 if <1h, 4 if <1d, 2 if <7d,
   0.5 if <30d). `Enter` opens, arrows move, `Esc` closes.
 - Project page: health ring and rank, stat tiles, language donut
   (`canvas()` + `PathBuilder::fill()` + `window.paint_path`), 14-day
-  activity bars, setup file checks, TODO progress, history/GitHub,
-  recent commits, largest files. Actions: new Freebuff chat
-  (`foot -D <path> -e freebuff`), terminal, folder, GitHub, Copy path
-  (`cx.write_to_clipboard`).
+  activity bars, setup file checks, TODO progress, history/GitHub (with
+  "Make a git repo" when no `.git`), recent commits, largest files.
+  Actions: new Freebuff chat (`foot -D <path> -e freebuff`), terminal,
+  folder, Copy path (`cx.write_to_clipboard`), GitHub.
 - Create project (`Ctrl+N`): one name; makes folder, `git init`, README,
   AGENTS, TODO, first commit. Celebration banner on success.
+- Add folder (`Ctrl+O`): type a path (`~` works), Enter adds it to
+  `.projmap.json`. Nothing is moved.
 - Hidden lock tool (`Ctrl+Shift+U` on a project page): shows
   `.freebuff/project-id`, and strips only that file (plus `.freebuff` if
   it becomes empty). It never touches `~/.config/freebuff-desktop`.
-- Search (`/`): filters cards by name.
-- Keys: `/`, `Ctrl+K`, `Ctrl+P`, `Ctrl+N`, `Ctrl+R`, `Ctrl+Shift+U`,
-  `Enter`, `Esc`.
+- Search (`/`): filters cards by name; spaces allowed.
+- Keys: `/`, `Ctrl+K`, `Ctrl+P`, `Ctrl+N`, `Ctrl+O`, `Ctrl+R`,
+  `Ctrl+Shift+U`, `Enter`, `Esc`.
 
 ## Keyboard / GPUI notes
 
@@ -114,35 +148,21 @@ only that file.
 
 ## Useful next steps (ranked)
 
-1. **Find Freebuff Desktop projects in ProjMap (read-only).**
-   Add a view or section "From Freebuff Desktop" that reads
-   `~/.config/freebuff-desktop/state.json` only if it exists, lists
-   `location == "local"` projects with their real `name` and UUID path,
-   and lets the user open the folder or a chat there. Never move them.
-   Acceptance: works with no state.json (section hidden), shows the 7
-   names above, and a refresh after the app creates a new project picks
-   it up. Keep it read-only; do not add these to `.projmap.json` unless
-   the user asks.
-2. **Add existing folder.** A small `+ Add folder` action (or CLI flag)
-   to link an existing project folder that lives outside `~/Projects`
-   into the map. Avoid moving anything.
-3. **Visual check with the user.** Ask for a screenshot or report:
-   sidebar counts, card spacing at 1040 px wide, palette colors,
-   project page scroll, donut rendering. Fix what they see.
-4. **Repo health in the card.** Show "no git" / "no remote" clearly.
-   Most Freebuff folders have no `.git`; the user may want a one-key
-   "make it a git repo" action (init + README/AGENTS/TODO + commit).
-5. **Cleanup helper for Freebuff Desktop.** Non-destructive: show the
-   40 GB total and per-project size so the user can see what takes
-   space. Never delete without a clear yes.
-6. **Palette extras.** Let `/` and the palette accept spaces for names
-   with spaces (for example "Disuss Putting Omarchy").
-7. **Fix-structure on folders with no git.** `ensure_structure` already
-   runs `git init`; check that it works on large Freebuff folders without
-   scanning everything, and that it does not add `.gitignore` over an
-   existing one.
-8. **Tests to add with any of the above.** Keep tests temp-dir based
-   like the current ones. Do not test against the real home config.
+1. **Visual check with the user.** Ask for a screenshot or report: card
+   spacing at 1040 px wide, palette colors, add-folder panel, "From
+   Freebuff Desktop" section rows and sizes, project page scroll, donut
+   rendering. Fix what they see.
+2. **Copy path in Freebuff Desktop rows.** Small button next to New chat.
+3. **Real lock strip test.** Only with user approval on a folder they
+   choose. Confirm `.freebuff/project-id` is gone and nothing else changed.
+4. **Non-destructive cleanup helper.** Show the 40 GB total and per-project
+   size for Freebuff Desktop folders. Never delete without a clear yes.
+5. **Screenshots on the website.** Add a `docs/screenshots/` folder and
+   real images once the UI has been checked on screen.
+6. **Palette extras.** Recent-first empty state, or path segments in search.
+   Spaces already work.
+7. **Fix-structure edge cases.** A repo with zero commits and existing files
+   does not auto-commit; consider a "Make first commit" action.
 
 ## Verify
 

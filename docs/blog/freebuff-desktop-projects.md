@@ -1,0 +1,80 @@
+# Where Freebuff Desktop keeps your projects
+
+*December 16, 2026 · Guide*
+
+You open Freebuff Desktop, see a project, then open your file manager and
+cannot find it. The reason is simple: Freebuff Desktop does not store local
+projects in `~/Projects`. It keeps them in its own config folder, under a UUID
+folder name.
+
+Everything lives under:
+
+```
+~/.config/freebuff-desktop/
+```
+
+## The folder map
+
+| Path | What it holds |
+| --- | --- |
+| `local-projects/<uuid>/` | The real local project folders. The folder name is a UUID, not the project name. These hold real code. |
+| `cloud-projects/<hash>/` | Only empty `.freebuff/` stubs for cloud projects. The code lives on codebuff.com, not on this machine. |
+| `projects/<hash>-<uuid>/` | Per-project chat state: `project.json` and `desktop-v2.db`. No source code here. |
+| `state.json` | The index. Maps each folder path to its real name, location and account. |
+| `~/.config/Freebuff/` | The Electron / Chromium browser cache only. Nothing useful here. |
+
+## How to find a project by name
+
+Open `state.json` and look for projects with `"location": "local"`:
+
+```
+jq -r '.projects | to_entries[] | select(.value.location=="local") | "\(.value.name) | \(.key)"' \
+  ~/.config/freebuff-desktop/state.json
+```
+
+The left side is the project name you see in the app. The right side is the
+real folder. To jump there:
+
+```
+cd "$(jq -r '.projects | to_entries[] | select(.value.location=="local" and .value.name=="Port") | .key' \
+  ~/.config/freebuff-desktop/state.json)"
+```
+
+## Local projects found on this machine
+
+| Name | Folder under `local-projects/` | Size | Git |
+| --- | --- | --- | --- |
+| `2pc21` | `c69746be-78b9-4a62-85fd-7cbf0537c14f` | 8 KB | no (empty) |
+| `comm` | `74d22de3-fc91-4dc2-992c-a0a45e63cf19` | 12 KB | no |
+| `freebuff-bindles` | `cd60cb15-f37b-4a10-af3b-f9fe26b6e353` | 409 MB | no |
+| `freebuff-xl` | `002f4d81-a92d-4498-a9c2-420ddab5ad21` | 7.1 GB | no |
+| `Port` | `4f87bbd4-d6a9-4ca5-b0a9-0b8c90f23cc0` | 7.6 GB | yes |
+| `rails-of-ui` | `1f04b089-44c6-4d45-b9c6-eb0e1bc4078c` | 18 GB | no |
+| `Spagent` | `60787210-5d2b-4645-88df-edf26a55a2b6` | 7.3 GB | no |
+
+Most of them are not git repos. The biggest ones take 7 to 18 GB, mostly
+dependencies and build output.
+
+## The `.freebuff/project-id` lock file
+
+Each local project folder has a small file:
+
+```
+<project>/.freebuff/project-id
+```
+
+It holds a UUID. That id ties the folder to a Freebuff Desktop project and
+account. ProjMap has a hidden panel for it: open a project page and press
+`Ctrl+Shift+U`. It shows the id and can strip only that file (and the
+`.freebuff` folder if it becomes empty). Desktop app data outside the folder
+is not changed.
+
+## What ProjMap does with this
+
+ProjMap reads `state.json` and shows the local projects in a read-only
+section on the home screen. It uses only the name and folder path. You can
+open the folder, start a chat there, or click **Show sizes**. ProjMap never
+moves these folders and never adds them to your map unless you use **Add
+existing folder** yourself.
+
+See also: [Why ProjMap](why-projmap.html).

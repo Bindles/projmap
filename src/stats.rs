@@ -561,6 +561,38 @@ pub fn human_bytes(bytes: u64) -> String {
     format!("{:.2} GB", mb / 1024.0)
 }
 
+/// Sum file sizes on disk, reading folder entries only (no file contents).
+/// Stops after `max_entries` so huge trees stay fast. Returns (bytes, complete).
+pub fn dir_size(path: &Path, max_entries: usize) -> (u64, bool) {
+    let mut total = 0u64;
+    let mut seen = 0usize;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let rd = match fs::read_dir(&dir) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        for ent in rd.flatten() {
+            if seen >= max_entries {
+                return (total, false);
+            }
+            seen += 1;
+            let ft = match ent.file_type() {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            if ft.is_dir() {
+                stack.push(ent.path());
+            } else if ft.is_file() {
+                if let Ok(m) = ent.metadata() {
+                    total += m.len();
+                }
+            }
+        }
+    }
+    (total, true)
+}
+
 pub fn human_count(n: u64) -> String {
     if n >= 1_000_000 {
         format!("{:.1}M", n as f64 / 1_000_000.0)
@@ -685,6 +717,20 @@ mod tests {
         assert!(!s.largest_files.is_empty());
         assert!(s.commits >= 1);
         assert!(!s.recent_log.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dir_size_sums_nested_files() {
+        let root = temp_root("size");
+        fs::create_dir_all(root.join("a").join("b")).unwrap();
+        fs::write(root.join("one.txt"), b"12345").unwrap();
+        fs::write(root.join("a").join("b").join("two.txt"), b"123").unwrap();
+        let (bytes, complete) = dir_size(&root, 100);
+        assert_eq!(bytes, 8);
+        assert!(complete);
+        let (_, complete_small) = dir_size(&root, 1);
+        assert!(!complete_small);
         let _ = fs::remove_dir_all(&root);
     }
 
