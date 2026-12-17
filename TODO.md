@@ -7,5 +7,5 @@
 - [x] Show per-project disk size for large Freebuff Desktop folders.
 - [ ] Check the card home, project page, add-folder panel and Freebuff Desktop section on screen; fix layout issues.
 - [ ] Test the hidden lock strip on a real folder when the user asks.
-- [ ] Add a "Copy path" button to Freebuff Desktop rows (optional).
+- [x] Add a "Copy path" button to Freebuff Desktop rows (optional).
 - [ ] Add real screenshots to the website (optional).

@@ -728,7 +728,7 @@ impl ProjMapApp {
             .collect();
         match self.sort {
             SortMode::Name => {
-                list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                list.sort_by_key(|a| a.name.to_lowercase())
             }
             SortMode::Health => list.sort_by(|a, b| {
                 let ha = self.stats.get(&a.path).map(|s| s.health).unwrap_or(0);
@@ -3035,6 +3035,7 @@ impl Render for ProjMapApp {
                 for (idx, d) in self.desk.iter().enumerate() {
                     let open_path = d.path.clone();
                     let chat_path = d.path.clone();
+                    let copy_path = d.path.clone();
                     let size_text = match self.desk_sizes.get(&d.path) {
                         Some(b) => human_bytes(*b),
                         None => String::new(),
@@ -3082,6 +3083,13 @@ impl Render for ProjMapApp {
                                 action_plain("desk-open", "Open folder").on_click(
                                     cx.listener(move |this, _: &ClickEvent, _w, cx| {
                                         this.open_link(open_path.clone(), cx)
+                                    }),
+                                ),
+                            )
+                            .child(
+                                action_plain("desk-copy", "Copy path").on_click(
+                                    cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                        this.copy_path(copy_path.clone(), cx)
                                     }),
                                 ),
                             )

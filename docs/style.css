@@ -117,6 +117,7 @@ h1 span { color: var(--accent); }
   border-radius: 8px;
   padding: 14px 16px;
   overflow-x: auto;
+  white-space: pre;
   color: var(--text);
 }
 .code .dim { color: var(--dim); }
@@ -274,5 +275,6 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
   .mock-side { flex-direction: row; flex-wrap: wrap; align-items: center; border-right: none; border-bottom: 1px solid var(--border); }
   .mock-cards { grid-template-columns: 1fr; }
   .mock-side .mock-nav, .mock-side .mock-btn { display: none; }
-  nav.links { gap: 12px; font-size: 13px; }
+  header.top .wrap { flex-wrap: wrap; }
+  nav.links { flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
 }

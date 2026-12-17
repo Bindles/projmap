@@ -272,7 +272,7 @@ pub fn ensure_structure(path: &Path, name: &str) -> Result<Vec<String>, String> 
     if git_created {
         // A new repo needs a first commit even when the setup files already existed.
         for f in ["README.md", "AGENTS.md", "TODO.md"] {
-            if !files.iter().any(|x| *x == f) && path.join(f).is_file() {
+            if !files.contains(&f) && path.join(f).is_file() {
                 files.push(f);
             }
         }
@@ -350,7 +350,7 @@ impl Registry {
             }
         }
 
-        projects.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        projects.sort_by_key(|a| a.name.to_lowercase());
         let reg = Registry {
             root,
             map_file,
@@ -413,8 +413,7 @@ impl Registry {
             return Err(e);
         }
         self.projects.push(project.clone());
-        self.projects
-            .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        self.projects.sort_by_key(|a| a.name.to_lowercase());
         self.save();
         Ok(project)
     }
@@ -461,8 +460,7 @@ impl Registry {
             last_opened_unix: 0,
         };
         self.projects.push(project.clone());
-        self.projects
-            .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        self.projects.sort_by_key(|a| a.name.to_lowercase());
         self.save();
         Ok(project)
     }

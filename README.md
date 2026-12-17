@@ -43,8 +43,8 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   makes a first commit of `README.md`, `AGENTS.md` and `TODO.md` only.
 - **From Freebuff Desktop (read-only)**: shows the local Freebuff Desktop
   projects found in `~/.config/freebuff-desktop/state.json` with their real
-  name and folder path. You can open the folder or start a chat there, and
-  "Show sizes" measures each folder on disk. ProjMap never moves these
+      name and folder path. You can open the folder, copy its path or start a
+  chat there, and "Show sizes" measures each folder on disk. ProjMap never moves these
   folders and does not add them to your map. The section is hidden when
   `state.json` is missing.
 - **Hidden lock tool**: open a project and press `Ctrl+Shift+U`. It shows
@@ -164,6 +164,11 @@ config or the Freebuff Desktop folders.
 - `docs/` — the static website and blog (published with GitHub Pages).
 - `NOTES.md` — detailed developer handoff.
 - `TODO.md` — the current task list.
+- `LICENSE` — MIT license.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
 
 ## Limits and notes
 

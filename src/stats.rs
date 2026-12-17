@@ -221,7 +221,7 @@ pub fn health_score(
     }
     let tasks = todo_done + todo_open;
     if tasks > 0 {
-        h += ((todo_done * 10) / tasks) as u32;
+        h += (todo_done * 10).checked_div(tasks).unwrap_or(0) as u32;
     }
     if readme_bytes >= 80 {
         h += 5;

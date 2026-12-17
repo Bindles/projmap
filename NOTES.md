@@ -75,8 +75,8 @@ Detailed handoff for the next dev session. Read this before you change code.
   Name, Health, Recent (default Recent = frecency). `Ctrl+R` refreshes from
   disk and reloads the Freebuff Desktop list.
 - "From Freebuff Desktop" section below the cards: read-only rows with
-  name, short path, optional size, Open folder, New chat. "Show sizes"
-  computes `dir_size` for each row and stores it in `desk_sizes`.
+  name, short path, optional size, Open folder, Copy path, New chat. "Show
+  sizes" computes `dir_size` for each row and stores it in `desk_sizes`.
 - Quick jump palette (`Ctrl+K` / `Ctrl+P`): fuzzy match, sorted by
   frecency = `visits * 3 + recency bonus` (6 if <1h, 4 if <1d, 2 if <7d,
   0.5 if <30d). `Enter` opens, arrows move, `Esc` closes.
@@ -152,8 +152,7 @@ only that file.
    spacing at 1040 px wide, palette colors, add-folder panel, "From
    Freebuff Desktop" section rows and sizes, project page scroll, donut
    rendering. Fix what they see.
-2. **Copy path in Freebuff Desktop rows.** Small button next to New chat.
-3. **Real lock strip test.** Only with user approval on a folder they
+2. **Real lock strip test.** Only with user approval on a folder they
    choose. Confirm `.freebuff/project-id` is gone and nothing else changed.
 4. **Non-destructive cleanup helper.** Show the 40 GB total and per-project
    size for Freebuff Desktop folders. Never delete without a clear yes.
