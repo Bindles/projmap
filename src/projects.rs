@@ -43,6 +43,10 @@ pub struct MapFile {
     pub root: String,
     #[serde(default)]
     pub projects: Vec<Project>,
+    /// Entries removed from the view stay in the map as a safety copy. They
+    /// come back automatically when their folder is on disk again.
+    #[serde(default)]
+    pub archived: Vec<Project>,
 }
 
 #[derive(Clone, Debug)]
@@ -50,6 +54,7 @@ pub struct Registry {
     pub root: PathBuf,
     pub map_file: PathBuf,
     pub projects: Vec<Project>,
+    pub archived: Vec<Project>,
 }
 
 #[derive(Clone, Debug)]
@@ -557,23 +562,57 @@ impl Registry {
         let map_file = root.join(MAP_FILE_NAME);
         let backup_file = backup_path(&map_file);
         let mut projects: Vec<Project> = Vec::new();
+        let mut archived: Vec<Project> = Vec::new();
         let mut changed = false;
         let mut loaded = false;
         if let Ok(text) = fs::read_to_string(&map_file) {
             if let Ok(map) = serde_json::from_str::<MapFile>(&text) {
                 projects = map.projects;
+                archived = map.archived;
                 loaded = true;
             }
         }
-        if !loaded {
-            // Recover from the backup copy when the main map is missing or broken.
-            if let Ok(text) = fs::read_to_string(&backup_file) {
-                if let Ok(map) = serde_json::from_str::<MapFile>(&text) {
-                    projects = map.projects;
+        // Always merge the backup copy too. A missing, broken or shorter main
+        // map can then never drop an entry that the backup still knows about.
+        if let Ok(text) = fs::read_to_string(&backup_file) {
+            if let Ok(map) = serde_json::from_str::<MapFile>(&text) {
+                for p in map.projects {
+                    if archived.iter().any(|q| q.path == p.path) {
+                        continue;
+                    }
+                    if !projects.iter().any(|q| q.path == p.path) {
+                        projects.push(p);
+                        changed = true;
+                    }
+                }
+                for p in map.archived {
+                    if !archived.iter().any(|q| q.path == p.path)
+                        && !projects.iter().any(|q| q.path == p.path)
+                    {
+                        archived.push(p);
+                        changed = true;
+                    }
+                }
+                if !loaded {
                     changed = true;
                 }
             }
         }
+
+        // Archived entries come back on their own when the folder is back.
+        let mut still_archived: Vec<Project> = Vec::new();
+        for mut p in archived {
+            let on_disk = Path::new(&p.path).is_dir();
+            if on_disk && !projects.iter().any(|q| q.path == p.path) {
+                p.missing = false;
+                projects.push(p);
+                changed = true;
+            } else {
+                p.missing = !on_disk;
+                still_archived.push(p);
+            }
+        }
+        archived = still_archived;
 
         // Keep entries whose folder is gone for now (unplugged drive, moved
         // folder). Mark them missing and restore them when the folder returns.
@@ -591,10 +630,12 @@ impl Registry {
         }
 
         projects.sort_by_key(|a| (a.name.to_lowercase(), a.path.clone()));
+        archived.sort_by_key(|a| (a.name.to_lowercase(), a.path.clone()));
         let reg = Registry {
             root,
             map_file,
             projects,
+            archived,
         };
         if changed {
             reg.save();
@@ -607,6 +648,7 @@ impl Registry {
             version: 1,
             root: self.root.to_string_lossy().to_string(),
             projects: self.projects.clone(),
+            archived: self.archived.clone(),
         };
         if let Ok(text) = serde_json::to_string_pretty(&map) {
             let text = text + "\n";
@@ -727,17 +769,19 @@ impl Registry {
         Ok(project)
     }
 
-    /// Remove an entry from the map (for a folder that is gone). The folder
-    /// on disk is never touched.
+    /// Hide an entry from the list (for a folder that is gone). The folder on
+    /// disk is never touched, and the entry is kept in the archive so it comes
+    /// back (with its visits) when the folder returns.
     pub fn remove_project(&mut self, path: &str) -> bool {
-        let before = self.projects.len();
-        self.projects.retain(|p| p.path != path);
-        if self.projects.len() != before {
-            self.save();
-            true
-        } else {
-            false
+        let Some(pos) = self.projects.iter().position(|p| p.path == path) else {
+            return false;
+        };
+        let entry = self.projects.remove(pos);
+        if !self.archived.iter().any(|p| p.path == entry.path) {
+            self.archived.push(entry);
         }
+        self.save();
+        true
     }
 }
 
@@ -750,12 +794,182 @@ pub struct FreebuffProject {
     pub location: String,
 }
 
-pub fn freebuff_state_path() -> PathBuf {
+/// Visible default folder for Freebuff Desktop data: `~/Work/desktop`.
+/// Order: `PROJMAP_FREEBUFF_DIR`, then `BUFFDECK_DESKTOP_HOME`, then
+/// `~/Work/desktop`. This matches BuffDeck's shared desktop folder.
+pub fn freebuff_desktop_dir() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    desktop_dir_from(
+        std::env::var("PROJMAP_FREEBUFF_DIR").ok().as_deref(),
+        std::env::var("BUFFDECK_DESKTOP_HOME").ok().as_deref(),
+        &home,
+    )
+}
+
+fn desktop_dir_from(projmap: Option<&str>, buffdeck: Option<&str>, home: &str) -> PathBuf {
+    for d in [projmap, buffdeck].into_iter().flatten() {
+        if !d.trim().is_empty() {
+            return PathBuf::from(d.trim());
+        }
+    }
+    PathBuf::from(home).join("Work").join("desktop")
+}
+
+/// BuffDeck home folder: `BUFFDECK_HOME` else `~/.config/buffdeck`.
+pub fn buffdeck_home() -> PathBuf {
+    if let Ok(dir) = std::env::var("BUFFDECK_HOME") {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir.trim());
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join(".config").join("buffdeck")
+}
+
+fn which(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let cand = dir.join(name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// BuffDeck CLI binary: `PROJMAP_BUFFDECK_BIN`, else `buffdeck` on PATH.
+pub fn buffdeck_bin() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("PROJMAP_BUFFDECK_BIN") {
+        if !p.trim().is_empty() {
+            return Some(PathBuf::from(p.trim()));
+        }
+    }
+    which("buffdeck")
+}
+
+/// BuffDeck message helper: `buffdeck-msg` on PATH, else `<home>/bin/buffdeck-msg`.
+pub fn buffdeck_helper() -> Option<PathBuf> {
+    if let Some(p) = which("buffdeck-msg") {
+        return Some(p);
+    }
+    let p = buffdeck_home().join("bin").join("buffdeck-msg");
+    if p.is_file() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+fn helper_supports_open_folder(helper: &Path) -> bool {
+    match std::process::Command::new(helper).arg("help").output() {
+        Ok(o) if o.status.success() => {
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            );
+            text.contains("open-folder")
+        }
+        _ => false,
+    }
+}
+
+/// True when the local BuffDeck helper offers `open-folder <folder>`.
+pub fn buffdeck_supports_open_folder() -> bool {
+    buffdeck_helper()
+        .map(|h| helper_supports_open_folder(&h))
+        .unwrap_or(false)
+}
+
+/// One BuffDeck account row from `buffdeck --fleet-json` (read-only).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BuffdeckSession {
+    pub name: String,
+    pub status: String,
+    pub cwd: String,
+    pub live: bool,
+}
+
+fn parse_fleet_json(text: &str) -> Vec<BuffdeckSession> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(accounts) = v.get("accounts").and_then(|a| a.as_array()) {
+        for a in accounts {
+            let name = a
+                .get("name")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let status = a
+                .get("status")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let cwd = a
+                .get("cwd")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let live = a.get("live").and_then(|x| x.as_bool()).unwrap_or(false);
+            if name.is_empty() && cwd.is_empty() {
+                continue;
+            }
+            out.push(BuffdeckSession {
+                name,
+                status,
+                cwd,
+                live,
+            });
+        }
+    }
+    out
+}
+
+/// Read account status from `buffdeck --fleet-json` (local, read-only).
+/// Returns an empty list when the binary is missing or prints no JSON.
+pub fn buffdeck_sessions(bin: &Path) -> Vec<BuffdeckSession> {
+    match std::process::Command::new(bin).arg("--fleet-json").output() {
+        Ok(o) if o.status.success() => parse_fleet_json(&String::from_utf8_lossy(&o.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+/// One quiet status line for a project folder, matched by session folder.
+pub fn buffdeck_line_for(sessions: &[BuffdeckSession], folder: &str) -> Option<String> {
+    let hit = sessions.iter().find(|s| !s.cwd.is_empty() && s.cwd == folder)?;
+    let status = if hit.status.is_empty() {
+        "idle"
+    } else {
+        hit.status.as_str()
+    };
+    Some(format!("BuffDeck · {} {}", hit.name, status))
+}
+
+fn legacy_freebuff_state_path() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     PathBuf::from(home)
         .join(".config")
         .join("freebuff-desktop")
         .join("state.json")
+}
+
+/// Prefer `~/Work/desktop/state.json`. Read the old hidden folder too when
+/// the new folder has no index yet, so existing desktop projects stay visible.
+pub fn freebuff_state_path() -> PathBuf {
+    let primary = freebuff_desktop_dir().join("state.json");
+    if primary.exists() {
+        return primary;
+    }
+    let legacy = legacy_freebuff_state_path();
+    if legacy.exists() {
+        return legacy;
+    }
+    primary
 }
 
 /// Read all Freebuff Desktop projects (local folders and cloud projects) from
@@ -834,6 +1048,39 @@ pub fn freebuff_projects(state_path: &Path) -> Vec<FreebuffProject> {
             }
         }
     }
+    // And scan direct project folders in the desktop directory itself (the
+    // visible layout `~/Work/desktop/<project>`), skipping app data folders.
+    if let Some(dir) = state_path.parent() {
+        if let Ok(rd) = fs::read_dir(dir) {
+            for ent in rd.flatten() {
+                if !ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    continue;
+                }
+                let name = ent.file_name().to_string_lossy().to_string();
+                if name.starts_with('.')
+                    || name.starts_with("state.json")
+                    || name == "local-projects"
+                    || name == "cloud-projects"
+                    || name == "projects"
+                {
+                    continue;
+                }
+                let folder = ent.path();
+                if !has_marker(&folder) && !has_direct_files(&folder) {
+                    continue;
+                }
+                let path_str = folder.to_string_lossy().to_string();
+                if !seen.insert(path_str.clone()) {
+                    continue;
+                }
+                out.push(FreebuffProject {
+                    name,
+                    path: path_str,
+                    location: "local".into(),
+                });
+            }
+        }
+    }
     out.sort_by(|a, b| {
         let rank = |loc: &str| if loc == "local" { 0 } else { 1 };
         rank(&a.location)
@@ -844,7 +1091,9 @@ pub fn freebuff_projects(state_path: &Path) -> Vec<FreebuffProject> {
     out
 }
 
-/// Read the Freebuff Desktop account lock id from `.freebuff/project-id`.
+/// Read the Freebuff project id from `.freebuff/project-id` (read-only).
+/// BuffDeck and Bufferx use this same id as the stable project identity.
+/// ProjMap never changes or removes this file.
 pub fn freebuff_lock(path: &Path) -> Option<String> {
     let text = fs::read_to_string(path.join(".freebuff").join("project-id")).ok()?;
     let id = text.trim().to_string();
@@ -853,24 +1102,6 @@ pub fn freebuff_lock(path: &Path) -> Option<String> {
     } else {
         Some(id)
     }
-}
-
-/// Remove `.freebuff/project-id` so the folder is not tied to a Freebuff
-/// Desktop account. The `.freebuff` folder goes too when it becomes empty.
-/// Other files in the folder and the desktop app data are not changed.
-pub fn strip_freebuff_lock(path: &Path) -> Result<bool, String> {
-    let dir = path.join(".freebuff");
-    let file = dir.join("project-id");
-    if !file.exists() {
-        return Ok(false);
-    }
-    fs::remove_file(&file).map_err(|e| format!("Cannot remove .freebuff/project-id: {e}"))?;
-    if let Ok(mut rd) = fs::read_dir(&dir) {
-        if rd.next().is_none() {
-            let _ = fs::remove_dir(&dir);
-        }
-    }
-    Ok(true)
 }
 
 #[cfg(test)]
@@ -1000,22 +1231,75 @@ mod tests {
     }
 
     #[test]
-    fn freebuff_lock_is_found_and_stripped() {
+    fn freebuff_project_id_is_read_only() {
         let root = temp_root("lock");
         let dir = root.join("locked");
         fs::create_dir_all(dir.join(".freebuff")).unwrap();
         fs::write(dir.join(".freebuff").join("project-id"), "abc-123\n").unwrap();
         assert_eq!(freebuff_lock(&dir), Some("abc-123".to_string()));
-        assert_eq!(strip_freebuff_lock(&dir), Ok(true));
+        // Reading the id never changes or removes the file.
+        assert_eq!(freebuff_lock(&dir), Some("abc-123".to_string()));
+        assert!(dir.join(".freebuff").join("project-id").is_file());
+        fs::remove_file(dir.join(".freebuff").join("project-id")).unwrap();
         assert_eq!(freebuff_lock(&dir), None);
-        assert!(!dir.join(".freebuff").exists());
-        assert_eq!(strip_freebuff_lock(&dir), Ok(false));
-        // Other files in .freebuff are kept.
-        fs::create_dir_all(dir.join(".freebuff")).unwrap();
-        fs::write(dir.join(".freebuff").join("project-id"), "x\n").unwrap();
-        fs::write(dir.join(".freebuff").join("keep.txt"), "keep\n").unwrap();
-        assert_eq!(strip_freebuff_lock(&dir), Ok(true));
-        assert!(dir.join(".freebuff").join("keep.txt").is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_dir_prefers_projmap_then_buffdeck_then_work() {
+        assert_eq!(
+            desktop_dir_from(Some("/a"), Some("/b"), "/home/me"),
+            PathBuf::from("/a")
+        );
+        assert_eq!(
+            desktop_dir_from(None, Some("/b"), "/home/me"),
+            PathBuf::from("/b")
+        );
+        assert_eq!(
+            desktop_dir_from(Some("  "), Some(""), "/home/me"),
+            PathBuf::from("/home/me/Work/desktop")
+        );
+    }
+
+    #[test]
+    fn fleet_json_gives_one_session_line_per_folder() {
+        let text = r#"{
+          "accounts": [
+            {"slot": 0, "name": "A2", "status": "working", "live": true, "cwd": "/home/me/Projects/demo"},
+            {"slot": 1, "name": "", "status": "offline", "live": false, "cwd": null}
+          ]
+        }"#;
+        let list = parse_fleet_json(text);
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            buffdeck_line_for(&list, "/home/me/Projects/demo").as_deref(),
+            Some("BuffDeck · A2 working")
+        );
+        assert_eq!(buffdeck_line_for(&list, "/home/me/Projects/other"), None);
+        assert!(parse_fleet_json("not json").is_empty());
+    }
+
+    #[test]
+    fn open_folder_is_detected_from_the_helper_help() {
+        let root = temp_root("helper");
+        fs::create_dir_all(&root).unwrap();
+        let yes = root.join("yes.sh");
+        fs::write(
+            &yes,
+            "#!/bin/sh\necho '  buffdeck-msg open-folder <folder>   open a folder'\n",
+        )
+        .unwrap();
+        let no = root.join("no.sh");
+        fs::write(&no, "#!/bin/sh\necho '  buffdeck-msg list   list targets'\n").unwrap();
+        for f in [&yes, &no] {
+            let mut perms = fs::metadata(f).unwrap().permissions();
+            use std::os::unix::fs::PermissionsExt;
+            perms.set_mode(0o755);
+            fs::set_permissions(f, perms).unwrap();
+        }
+        assert!(helper_supports_open_folder(&yes));
+        assert!(!helper_supports_open_folder(&no));
+        assert!(!helper_supports_open_folder(&root.join("missing.sh")));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1189,10 +1473,11 @@ mod tests {
     }
 
     #[test]
-    fn remove_project_drops_missing_entry_and_keeps_folder() {
+    fn remove_project_keeps_folder_and_archives_entry() {
         let root = temp_root("remove-map");
         let mut reg = Registry::load_from(root.clone());
         let p = reg.create_project("gone").unwrap();
+        reg.touch(&p.path);
         let moved = temp_root("gone-moved");
         fs::rename(&p.path, &moved).unwrap();
         let mut again = Registry::load_from(root.clone());
@@ -1200,11 +1485,55 @@ mod tests {
         assert!(again.projects[0].missing);
         assert!(again.remove_project(&p.path));
         assert!(!again.remove_project(&p.path));
-        let reloaded = Registry::load_from(root.clone());
+        let mut reloaded = Registry::load_from(root.clone());
         assert!(reloaded.projects.is_empty());
         assert!(moved.is_dir());
-        let _ = fs::remove_dir_all(&moved);
+        // The entry is archived, not lost. When the folder returns it comes
+        // back automatically with its visits.
+        assert_eq!(reloaded.archived.len(), 1);
+        assert_eq!(reloaded.archived[0].name, "gone");
+        fs::rename(&moved, &p.path).unwrap();
+        reloaded = Registry::load_from(root.clone());
+        assert_eq!(reloaded.projects.len(), 1);
+        assert_eq!(reloaded.projects[0].name, "gone");
+        assert_eq!(reloaded.projects[0].visits, 1);
+        assert!(reloaded.archived.is_empty());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn backup_entries_merge_back_into_a_short_map() {
+        let root = temp_root("merge-backup");
+        let mut reg = Registry::load_from(root.clone());
+        let a = reg.create_project("alpha").unwrap();
+        let b = reg.create_project("beta").unwrap();
+        // Simulate a main map that lost an entry while the backup still has it.
+        let backup = backup_path(&reg.map_file);
+        let good = fs::read_to_string(&backup).unwrap();
+        let short = serde_json::json!({
+            "version": 1,
+            "root": root.to_string_lossy(),
+            "projects": [{"name": "alpha", "path": a.path}]
+        });
+        fs::write(&reg.map_file, serde_json::to_string_pretty(&short).unwrap()).unwrap();
+        fs::write(&backup, good).unwrap();
+        let again = Registry::load_from(root.clone());
+        assert!(again.projects.iter().any(|q| q.path == a.path));
+        assert!(again.projects.iter().any(|q| q.path == b.path));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn freebuff_projects_are_found_in_a_visible_desktop_dir() {
+        let dir = temp_root("work-desktop");
+        let project = dir.join("my-app");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("README.md"), "# my-app\n").unwrap();
+        let list = freebuff_projects(&dir.join("state.json"));
+        assert!(list
+            .iter()
+            .any(|p| p.name == "my-app" && p.location == "local"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

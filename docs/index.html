@@ -63,8 +63,8 @@
           <div class="mock-btn plain">+ Add existing folder</div>
           <div class="mock-btn plain">Quick jump… <span style="float:right;color:var(--accent);font-family:var(--mono)">Ctrl+K</span></div>
           <div class="mock-nav active"><span class="d" style="background:var(--accent)"></span>All projects <span class="n">6</span></div>
-          <div class="mock-nav"><span class="d" style="background:var(--yellow)"></span>Needs a hand <span class="n">2</span></div>
-          <div class="mock-nav"><span class="d" style="background:var(--green)"></span>On a roll <span class="n">3</span></div>
+          <div class="mock-nav"><span class="d" style="background:var(--yellow)"></span>Needs work <span class="n">2</span></div>
+          <div class="mock-nav"><span class="d" style="background:var(--green)"></span>Active <span class="n">3</span></div>
           <div class="mock-nav"><span class="d" style="background:var(--dim)"></span>Resting <span class="n">1</span></div>
           <div style="margin-top:auto;border-top:1px solid var(--border);padding-top:10px;color:var(--dim);font-size:10px">
             6 projects · avg health 78%<br>
@@ -169,7 +169,7 @@
         </div>
         <div class="feature">
           <h3><span class="dot" style="background:var(--green)"></span>Health score</h3>
-          <p>Setup files, git, remote link, commits, recent activity, TODO progress and README depth. Rank from BABY STEPS to LEGEND.</p>
+          <p>Setup files, git, remote link, commits, recent activity, TODO progress and README depth.</p>
         </div>
         <div class="feature">
           <h3><span class="dot" style="background:var(--orange)"></span>One-key structure</h3>
@@ -184,8 +184,8 @@
           <p>Link a folder from outside <code>~/Projects</code> with <code>Ctrl+O</code>, or press <em>Add to map</em> on a Freebuff Desktop row. Nothing is moved, copied or changed. If a folder is gone, <em>Remove from map</em> drops only the map entry.</p>
         </div>
         <div class="feature">
-          <h3><span class="dot" style="background:var(--pink)"></span>Freebuff lock tool</h3>
-          <p>Hidden panel on a project page (<code>Ctrl+Shift+U</code>) shows <code>.freebuff/project-id</code> and can strip that one file. App data stays untouched.</p>
+          <h3><span class="dot" style="background:var(--pink)"></span>Project id, read-only</h3>
+          <p>A project page shows <code>.freebuff/project-id</code> when the folder has one. ProjMap only reads it and never changes it. BuffDeck and Bufferx use the same id.</p>
         </div>
       </div>
     </div>
@@ -198,12 +198,13 @@
           <p class="eyebrow">Freebuff Desktop</p>
           <h2>Find those hidden folders</h2>
           <p class="sub">Freebuff Desktop keeps local projects under
-            <code>~/.config/freebuff-desktop/local-projects/&lt;uuid&gt;/</code>.
+            <code>~/Work/desktop/</code> by default (old hidden
+            <code>~/.config/freebuff-desktop/local-projects/&lt;uuid&gt;/</code> is still read as a fallback).
             The folder name is a UUID, not the project name.</p>
           <p>ProjMap reads <code>state.json</code> (names and paths only, with
             <code>state.json.bak</code> as fallback) and shows every project in a
-            section. Local folders get Open folder, Copy path, New chat, Add to map and
-            optional <em>Show sizes</em>; cloud projects show as a compact list. It also
+            section. Local folders get quiet Open folder, Copy path, New chat, Add to map
+            actions and optional <em>Show sizes</em>; cloud projects show as small chips. It also
             scans <code>local-projects/</code> so a broken index never hides a folder.
             It never moves them. Add to map only links the folder in your map file with its
             real project name, and only when you click it.</p>
@@ -236,7 +237,6 @@
         <table>
           <tr><th>Key</th><th>Action</th></tr>
           <tr><td><code>Ctrl+R</code></td><td>Refresh from disk</td></tr>
-          <tr><td><code>Ctrl+Shift+U</code></td><td>Hidden Freebuff lock tool</td></tr>
           <tr><td><code>Enter</code></td><td>Create / add / open</td></tr>
           <tr><td><code>Esc</code></td><td>Cancel, clear, go back</td></tr>
           <tr><td><code>?</code></td><td>Show keyboard shortcuts</td></tr>

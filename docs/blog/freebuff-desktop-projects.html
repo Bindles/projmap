@@ -77,10 +77,9 @@
   <p>Each local project folder has a small file:</p>
   <pre>&lt;project&gt;/.freebuff/project-id</pre>
   <p>It holds a UUID. That id ties the folder to a Freebuff Desktop project and
-    account. ProjMap has a hidden panel for it: open a project page and press
-    <code>Ctrl+Shift+U</code>. It shows the id and can strip only that file (and the
-    <code>.freebuff</code> folder if it becomes empty). Desktop app data outside the folder
-    is not changed.</p>
+    account. BuffDeck and Bufferx use it as the stable project id. ProjMap shows it
+    on the project page and only reads it. ProjMap never changes or removes that
+    file, and it never touches desktop app data outside the folder.</p>
 
   <h2>What ProjMap does with this</h2>
   <p>ProjMap reads <code>state.json</code> (and falls back to <code>state.json.bak</code>)

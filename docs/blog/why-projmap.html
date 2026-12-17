@@ -49,7 +49,7 @@
     <li>a few numbers: files, lines, commits.</li>
   </ul>
   <p>The sidebar has four human views instead of a folder tree: <strong>All projects</strong>,
-    <strong>Needs a hand</strong>, <strong>On a roll</strong>, and <strong>Resting</strong>. Each view has a count. You
+    <strong>Needs work</strong>, <strong>Active</strong>, and <strong>Resting</strong>. Each view has a count. You
     open the app and you see what needs you first.</p>
 
   <h2>The numbers are simple on purpose</h2>
@@ -83,12 +83,11 @@
     without overwriting anything. <strong>Add existing folder</strong> (<code>Ctrl+O</code>) links a
     folder from anywhere on disk into the map without moving it.</p>
 
-  <h2>A hidden tool for an annoying lock</h2>
+  <h2>The project id stays untouched</h2>
   <p>Freebuff Desktop puts a <code>.freebuff/project-id</code> file inside each project folder.
-    That id ties the folder to a Freebuff Desktop account. Open a project page and
-    press <code>Ctrl+Shift+U</code> to see it. If you choose to strip it, ProjMap removes only
-    that id file (and the <code>.freebuff</code> folder if it becomes empty). It never touches
-    the desktop app's own data outside the folder.</p>
+    BuffDeck and Bufferx use that id as the stable project id. ProjMap shows it on
+    the project page and only reads it. ProjMap never changes or removes the file,
+    and it never touches the desktop app's own data outside the folder.</p>
 
   <h2>Built small</h2>
   <p>ProjMap is Rust and GPUI, one binary, dark and calm, accent <code>#5cc8c8</code>. It runs

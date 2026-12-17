@@ -17,6 +17,32 @@ Detailed handoff for the next dev session. Read this before you change code.
 
 ## What changed in the latest rounds
 
+- Simpler UI + safety round:
+  - Views renamed to plain words: All projects, Needs work, Active, Resting.
+  - Home: stat tiles replaced by one compact totals line; cards show name,
+    path, health ring, status line, next step, mini activity and key numbers
+    (no chips, no fun line on cards). Sidebar secondary actions are quiet
+    rows. Freebuff Desktop section is compact: one-line local rows with
+    ghost actions (Open folder, Copy path, New chat, Add to map or green
+    "In map"), cloud projects as small chips, short footer.
+  - Project page: shorter action labels (New chat, Terminal, Folder, Copy
+    path, GitHub), no rank badge, quiet fun line at the bottom, no cached
+    stats note. New **Tile 2** button opens the palette to pick a second
+    project and shows both side by side with actions for each; Single view
+    or Open page returns to one page. State: `tiled`, `palette_tile`.
+  - New project / Add folder panels show errors inside the panel (red text)
+    instead of only in the status bar behind the backdrop. Root refocuses
+    on any left mouse down, so keyboard shortcuts keep working after clicks.
+    Enter and return both submit.
+  - Map safety: `MapFile.archived` keeps removed entries; they return with
+    visits when the folder is back. `load_from` always merges the `.bak`
+    copy back in (skipping archived paths), so a short or broken main map
+    cannot drop entries. `remove_project` archives instead of deleting.
+  - Freebuff Desktop default folder is now `~/Work/desktop`
+    (`PROJMAP_FREEBUFF_DIR` overrides). If it has no `state.json`, ProjMap
+    falls back to `~/.config/freebuff-desktop` so current projects stay
+    visible. Direct project folders in the visible folder are also found.
+  - Freebuff CLI launcher in `~/.bashrc` starts in `~/Work`.
 - 1.0 polish:
   - `?` key or the sidebar "Keyboard shortcuts" row opens a modal help panel
     (Esc or `?` closes); Ctrl shortcuts still work while it is open.
@@ -83,8 +109,11 @@ Detailed handoff for the next dev session. Read this before you change code.
 - `src/projects.rs`: map file (`~/Projects/.projmap.json`), disk sync,
   `create_project`, `add_existing` / `add_existing_named`, `ensure_structure`,
   `make_first_commit`, `remove_project`, `git_info`, `touch` (frecency),
-  `freebuff_lock`, `strip_freebuff_lock`, `freebuff_projects` (read-only
-  state.json + `.bak` + `local-projects/` scan, local and cloud).
+  `freebuff_lock` (read-only `.freebuff/project-id`), `freebuff_projects`
+  (read-only state.json + `.bak` + `local-projects/` scan, local and cloud),
+  `buffdeck_home`, `buffdeck_bin`, `buffdeck_helper`,
+  `buffdeck_supports_open_folder`, `buffdeck_sessions` / `buffdeck_line_for`
+  (read-only `buffdeck --fleet-json`). No strip helper exists anymore.
 - `src/stats.rs`: file/language scan, 14-day activity, recent commits,
   largest files, TODO counts, health score, `dir_size`, frecency helpers,
   parallel helpers (`project_stats_many`, `measure_dirs_many`).
@@ -113,32 +142,34 @@ Detailed handoff for the next dev session. Read this before you change code.
 ## UI map (main.rs)
 
 - Sidebar (280 px): brand, search box (first), + New project (Ctrl+N),
-  + Add folder (Ctrl+O), Quick jump (Ctrl+K) with shortcut hints,
-  4 views with counts (All projects, Needs a hand, On a roll, Resting),
-  Refresh from disk, Keyboard shortcuts (`?`), footer stats. Filter logic: `needs_hand` =
+  quiet rows for Add folder (Ctrl+O), Quick jump (Ctrl+K), Refresh (Ctrl+R),
+  Keyboard shortcuts (`?`), 4 views with counts (All projects, Needs work,
+  Active, Resting), footer stats. Filter logic: `needs_hand` =
   `!all_ok || dirty`; `OnRoll` = commits in the last 7 days; `Resting` =
   neither.
-- Dialogs (new project, add folder, quick jump, help panel, hidden lock tool)
+- Dialogs (new project, add folder, quick jump, help panel)
   draw as centered modal panels over a dim backdrop (`modal_backdrop`,
   `modal_panel`, `modal_title`); Esc closes them. Held in `modal` and
   added last to the root element. The help panel opens with `?`.
 - Status line: fixed 28 px bar at the bottom of main; shows a hint when
   empty so the page never jumps.
-- Home: project cards (health ring, status chip, `no remote` chip when
-  needed, next step, 14-day mini activity chart, key numbers). Sort pills:
-  Name, Health, Recent (default Recent = frecency). `Ctrl+R` refreshes from
-  disk and reloads the Freebuff Desktop list.
-- "From Freebuff Desktop" section below the cards: header with counts
-  (`N projects · X local folders · Y cloud`), Show sizes (local folders
-  only), local rows with name, short path, optional size, Open folder, Copy
-  path, New chat, Add to map, then a compact wrapped grid of cloud project
-  tiles (name + `cloud` chip). Data comes from `freebuff_projects` in
-  `desk`.
+- Home: compact header (title, summary, totals line, avg health ring),
+  sort pills (Name, Health, Recent; default Recent = frecency), project
+  cards (name, path, health ring, status line, next step, 14-day mini
+  activity, key numbers). `Ctrl+R` refreshes from disk and reloads the
+  Freebuff Desktop list.
+- "Freebuff Desktop" section below the cards: header with counts
+  (`N local · M cloud · read-only`) and Show sizes, one-line local rows
+  (name, short path, optional size, ghost actions Open folder, Copy path,
+  New chat, Add to map or green `In map`), cloud projects as small chips,
+  short footer with the source folder. Data comes from `freebuff_projects`
+  in `desk`; default folder `~/Work/desktop` with legacy fallback.
 - Quick jump palette (`Ctrl+K` / `Ctrl+P`): fuzzy match, sorted by
   frecency = `visits * 3 + recency bonus` (6 if <1h, 4 if <1d, 2 if <7d,
   0.5 if <30d). `Enter` opens, arrows move, `Esc` closes.
-- Project page: fixed top area (back link + action row, name/rank/path +
-  health ring), then a scroll area with stat tiles, language donut
+- Project page: fixed top area (back link + action row with New chat,
+  Terminal, Folder, Copy path, GitHub, Tile 2; name/path + health ring),
+  then a scroll area with stat tiles, language donut
   (`canvas()` + `PathBuilder::fill()` + `window.paint_path`), 14-day
   activity bars, setup file checks, TODO progress, history/GitHub (with
   "Make a git repo" when no `.git` and "Make first commit" when a repo has 0
@@ -146,16 +177,28 @@ Detailed handoff for the next dev session. Read this before you change code.
   hides setup actions, and offers Remove from map. Actions: new Freebuff chat
   (`foot -D <path> -e freebuff`), terminal, folder, Copy path
   (`cx.write_to_clipboard`), GitHub.
+- Tile view: `tiled` holds a second project path. `Tile 2` opens the
+  palette with `palette_tile = true` (current project excluded); picking a
+  project renders two `tile_pane` cards side by side (name, path, health,
+  status, next step, mini activity, key numbers, Open page, actions).
+  Single view clears `tiled`; selecting a project or view also clears it.
 - Create project (`Ctrl+N`): one name; makes folder, `git init`, README,
-  AGENTS, TODO, first commit. Celebration banner on success.
+  AGENTS, TODO, first commit. Celebration banner on success. Errors show
+  inside the panel (`create_error`); Add folder uses `add_error`.
 - Add folder (`Ctrl+O`): type a path (`~` works), Enter adds it to
   `.projmap.json`. Nothing is moved.
-- Hidden lock tool (`Ctrl+Shift+U` on a project page): shows
-  `.freebuff/project-id`, and strips only that file (plus `.freebuff` if
-  it becomes empty). It never touches `~/.config/freebuff-desktop`.
+- Project page meta: read-only `.freebuff/project-id` (from `ids`,
+  refreshed on load/select/refresh) and one BuffDeck session line from
+  `buffdeck --fleet-json` when a session cwd matches the folder. The strip
+  tool was retired; ProjMap never changes `.freebuff/project-id`.
+- BuffDeck handoff: `buffdeck_supports_open_folder()` checks
+  `buffdeck-msg help` for `open-folder`. If true, New chat shows
+  **Chat in BuffDeck** and runs `buffdeck-msg open-folder <folder>`
+  detached; else it runs `foot -D <folder> -e freebuff` as before.
+  Env: `BUFFDECK_HOME`, `PROJMAP_BUFFDECK_BIN`, `BUFFDECK_DESKTOP_HOME`.
 - Search (`/`): filters cards by name; spaces allowed.
 - Keys: `/`, `Ctrl+K`, `Ctrl+P`, `Ctrl+N`, `Ctrl+O`, `Ctrl+R`,
-  `Ctrl+Shift+U`, `Enter`, `Esc`, `?`.
+  `Enter`, `Esc`, `?`.
 
 ## Keyboard / GPUI notes
 
@@ -203,15 +246,16 @@ Local projects found in `state.json` on Dec 16, 2026:
 
 The lock file is `.freebuff/project-id` inside each local project folder.
 Example: `~/Projects/agent2agent/.freebuff/project-id` =
-`5505cb5c-1bf3-40a9-8891-e30810e11b0f`. ProjMap's hidden tool removes
-only that file.
+`5505cb5c-1bf3-40a9-8891-e30810e11b0f`. ProjMap reads it and shows it on
+the project page. It never removes it (the old strip tool is gone).
 
 ## Ideas for later
 
 1. **Visual check with the user.** Ask for a screenshot or report of anything
    that looks off at their window size or theme. Fix what they see.
-2. **Real lock strip test.** Only with user approval on a folder they
-   choose. Confirm `.freebuff/project-id` is gone and nothing else changed.
+2. **BuffDeck open-folder contract.** Ask the BuffDeck agent for
+   `buffdeck-msg open-folder <folder>` (and a way to see live session
+   status locally) so Chat in BuffDeck works end to end.
 3. **Non-destructive cleanup helper.** Show the 40 GB total and per-project
    size for Freebuff Desktop folders. Never delete without a clear yes.
 4. **Palette extras.** Recent-first empty state, or path segments in search.

@@ -66,7 +66,6 @@ pub struct ProjectStats {
     pub todo_done: u64,
     pub todo_open: u64,
     pub health: u32,
-    pub rank: &'static str,
     pub is_repo: bool,
     pub branches: u64,
     pub born_ts: u64,
@@ -100,7 +99,6 @@ pub fn empty_project_stats() -> ProjectStats {
         todo_done: 0,
         todo_open: 0,
         health: 0,
-        rank: "",
         is_repo: false,
         branches: 0,
         born_ts: 0,
@@ -305,16 +303,6 @@ pub fn health_score(
     h.min(100)
 }
 
-pub fn rank_for(health: u32) -> &'static str {
-    match health {
-        90..=100 => "LEGEND",
-        75..=89 => "SHIP IT",
-        55..=74 => "BUILDER",
-        35..=54 => "SEEDLING",
-        _ => "BABY STEPS",
-    }
-}
-
 pub fn rank_color(health: u32) -> u32 {
     match health {
         75..=100 => 0x7bd88f,
@@ -356,30 +344,6 @@ pub fn relative(ts: u64, now: u64) -> String {
 
 pub fn relative_time(ts: u64) -> String {
     relative(ts, now_secs())
-}
-
-/// Merge the languages of many projects into one list (top 6 + Other).
-pub fn merge_languages<'a>(stats: impl Iterator<Item = &'a ProjectStats>) -> Vec<LangSlice> {
-    let mut map: HashMap<String, u64> = HashMap::new();
-    for s in stats {
-        for l in &s.languages {
-            *map.entry(l.name.clone()).or_insert(0) += l.lines;
-        }
-    }
-    let mut langs: Vec<LangSlice> = map
-        .into_iter()
-        .map(|(name, lines)| LangSlice { name, lines })
-        .collect();
-    langs.sort_by(|a, b| b.lines.cmp(&a.lines).then(a.name.cmp(&b.name)));
-    if langs.len() > 6 {
-        let rest: u64 = langs[6..].iter().map(|l| l.lines).sum();
-        langs.truncate(6);
-        langs.push(LangSlice {
-            name: "Other".into(),
-            lines: rest,
-        });
-    }
-    langs
 }
 
 struct Scanned {
@@ -616,7 +580,6 @@ pub fn project_stats(path: &Path) -> ProjectStats {
         todo_done,
         todo_open,
         health,
-        rank: rank_for(health),
         is_repo,
         branches,
         born_ts,
@@ -858,7 +821,6 @@ mod tests {
         assert_eq!(health_score(&full, true, 25, 3, 4, 1, 200), 98);
         let h = health_score(&full, true, 25, 3, 5, 0, 200);
         assert_eq!(h, 100);
-        assert_eq!(rank_for(100), "LEGEND");
     }
 
     #[test]
@@ -902,38 +864,5 @@ mod tests {
         let (_, complete_small) = dir_size(&root, 1);
         assert!(!complete_small);
         let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn languages_merge_across_projects() {
-        let a = ProjectStats {
-            files: 0,
-            dirs: 0,
-            bytes: 0,
-            lines: 0,
-            languages: vec![LangSlice {
-                name: "Rust".into(),
-                lines: 10,
-            }],
-            ..empty_project_stats()
-        };
-        let b = ProjectStats {
-            lines: 0,
-            languages: vec![
-                LangSlice {
-                    name: "Rust".into(),
-                    lines: 5,
-                },
-                LangSlice {
-                    name: "Markdown".into(),
-                    lines: 30,
-                },
-            ],
-            ..a.clone()
-        };
-        let merged = merge_languages([&a, &b].into_iter());
-        assert_eq!(merged[0].name, "Markdown");
-        assert_eq!(merged[1].name, "Rust");
-        assert_eq!(merged[1].lines, 15);
     }
 }

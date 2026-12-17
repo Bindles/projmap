@@ -12,6 +12,7 @@ words, grouped by how they feel, not by folder paths.
 - Blog: [Why ProjMap](https://bindles.github.io/projmap/blog/why-projmap.html)
   and [Where Freebuff Desktop keeps projects](https://bindles.github.io/projmap/blog/freebuff-desktop-projects.html)
 - Developer notes: [NOTES.md](NOTES.md)
+- BuffDeck compatibility plan: [BUFFDECK.md](BUFFDECK.md)
 - Task list: [TODO.md](TODO.md)
 
 ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
@@ -21,9 +22,8 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
 - **Cards, not a tree.** The home view shows each project as a card:
   health ring, a plain status ("Active this week", "Uncommitted changes",
   "No git repo", "Needs setup", "Resting"), the next step, a small 14-day
-  activity chart, and a few key numbers. Cards with a git repo but no remote
-  show a `no remote` chip.
-- **Views in the sidebar**: All projects, Needs a hand, On a roll, Resting.
+  activity chart, and a few key numbers.
+- **Views in the sidebar**: All projects, Needs work, Active, Resting.
   Each view has a count. Search cards with `/` (spaces work: `rails of ui`).
 - **Quick jump (Ctrl+K or Ctrl+P)**: fuzzy search over all projects, sorted
   by frecency (how often and how recently you opened each one), like `z`.
@@ -31,12 +31,13 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   spaces work here too.
 - **Keyboard help**: press `?` or click Keyboard shortcuts in the sidebar
   to open a shortcut panel. Esc or `?` closes it.
-- **Project page**: health ring and rank, stat tiles, language donut,
+- **Project page**: health ring, stat tiles, language donut,
   14-day activity bars, setup file checks, TODO progress, history and
   GitHub, recent commits, largest files, buttons to open a Freebuff chat,
-  terminal, folder, GitHub or copy the path. A repo with no commits gets a
-  Make first commit button. A folder that is missing shows a banner and a
-  Remove from map button.
+  terminal, folder, GitHub or copy the path. **Tile 2** shows two projects
+  side by side with the same actions for each, and Single view goes back.
+  A repo with no commits gets a Make first commit button. A folder that is
+  missing shows a banner and a Remove from map button.
 - **Create a project** with one name (`Ctrl+N`): folder, `git init`,
   `README.md`, `AGENTS.md`, `TODO.md`, first commit. A celebration banner
   confirms it.
@@ -49,26 +50,38 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
 - **Make first commit**: for a git repo with zero commits, stages only the
   existing `README.md`, `AGENTS.md` and `TODO.md` and makes the "Initial
   commit". It never stages other files.
-- **From Freebuff Desktop (read-only)**: shows every project found in
-  `~/.config/freebuff-desktop/state.json` (with `state.json.bak` as a
-  fallback). Local folders show name, full path and buttons for Open folder,
-  Copy path, New chat and Add to map, plus optional disk sizes under "Show
-  sizes". Add to map links the folder in the map file with its real Freebuff
-  name and changes nothing on disk. Cloud projects (code on codebuff.com)
-  show as a compact list. It also scans `local-projects/` so a broken index
-  never hides a folder. ProjMap never moves these folders or adds them
-  unasked. The section is hidden when no project is found.
-- **Hidden lock tool**: open a project and press `Ctrl+Shift+U`. It shows
-  `.freebuff/project-id` if present and can strip it, so the folder is not
-  tied to an old Freebuff Desktop account. It removes only that id file
-  (and the `.freebuff` folder if it becomes empty). Desktop app data
-  outside the folder is not touched.
+- **From Freebuff Desktop (read-only)**: reads the visible folder
+  `~/Work/desktop` by default. `BUFFDECK_DESKTOP_HOME` and then
+  `PROJMAP_FREEBUFF_DIR` override it, in that order. When that folder has
+  no index yet, it falls back to the old hidden `~/.config/freebuff-desktop`
+  so current projects stay visible (read-only). Local
+  folders show name, path and quiet actions for Open folder, Copy path,
+  New chat and Add to map, plus optional disk sizes. An added folder shows
+  "In map". Add to map links the folder in the map file with its real
+  Freebuff name and changes nothing on disk. Cloud projects show as small
+  chips. It also scans `local-projects/` and plain project folders so a
+  broken index never hides a folder. ProjMap never moves these folders or
+  adds them unasked. The section is hidden when no project is found.
+- **Project id, read-only**: a project page shows `.freebuff/project-id`
+  when the folder has one. ProjMap only reads it and never changes or
+  removes it. BuffDeck and Bufferx use the same id as the stable project
+  identity.
+- **BuffDeck**: when BuffDeck is running and its helper supports
+  `open-folder`, the New chat button becomes **Chat in BuffDeck** and opens
+  the project folder in a BuffDeck Deck tab. Without that helper, it falls
+  back to `foot -D <folder> -e freebuff`. The project page shows one quiet
+  session line (`BuffDeck · <account> <status>`) when a BuffDeck session is
+  in that folder. ProjMap reads only local files and local helper output,
+  and opens no network ports.
 - **Local map file**: `~/Projects/.projmap.json` stores projects, visits
   and last-opened times. It lives in the projects root, not in any tool or
   account config. Saves are atomic and keep a `.projmap.json.bak` backup.
-  Entries whose folder is missing stay in the map as "Folder missing" and
-  return when the folder is back. Remove from map drops only the map entry;
-  the folder on disk is never touched. The app finds every visible project folder
+  Every load merges the backup back in, so a short or broken main map cannot
+  drop an entry. Entries whose folder is missing stay in the map as "Folder
+  missing" and return when the folder is back. Remove from map only hides
+  the entry and keeps an archived copy; the entry (with its visits) comes
+  back when the folder returns. The folder on disk is never touched. The
+  New project panel shows errors inside the panel, so nothing fails unseen. The app finds every visible project folder
   on disk: marker folders (`.git`, `Cargo.toml`, `package.json`,
   `README.md`, ...), plain folders with files, nested project folders inside
   grouping folders, and empty folders.
@@ -79,7 +92,9 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
 
 ## Where Freebuff Desktop keeps projects
 
-Freebuff Desktop saves its own projects under `~/.config/freebuff-desktop/`:
+ProjMap looks in the visible folder `~/Work/desktop/` first. The Freebuff
+Desktop app itself still saves its data under `~/.config/freebuff-desktop/`
+(ProjMap reads it as a fallback when `~/Work/desktop` has no index yet):
 
 - `local-projects/<uuid>/` holds the real local project folders (the
   folder name is a UUID, not the project name).
@@ -103,7 +118,6 @@ the full list and developer notes, and the blog post
 | `Ctrl+N` | New project |
 | `Ctrl+O` | Add existing folder |
 | `Ctrl+R` | Refresh from disk (also reloads the Freebuff Desktop list) |
-| `Ctrl+Shift+U` | Hidden Freebuff account lock tool (project page) |
 | `Enter` | Create / add / open |
 | `↑` `↓` | Move in quick jump |
 | `Esc` | Cancel, clear search, go back |
@@ -119,8 +133,6 @@ Each project gets a score from 0 to 100:
 - At least one commit in the last 14 days: 10.
 - TODO progress: up to 10, in proportion to done tasks.
 - `README.md` with at least 80 bytes: 5.
-
-Ranks: `BABY STEPS`, `SEEDLING`, `BUILDER`, `SHIP IT`, `LEGEND`.
 
 ## The map file
 
@@ -192,8 +204,8 @@ MIT. See [LICENSE](LICENSE).
 - The GUI was checked on screen at 1240x1100 and 1040x860 on Wayland
   (screenshots in `docs/screenshots/`: home, project, quick-jump, help).
   Other sizes or themes still need a human look.
-- The hidden lock tool was tested on temp folders only. Test it on a folder
-  you are happy to change.
-- `~/Work` and `~/Deebuff` are never scanned, moved or added to the map.
-- Freebuff Desktop cloud projects are listed nowhere in the map on
+- ProjMap never scans `~/Work` or `~/Deebuff` for the project map, and never
+  moves them. `~/Work/desktop` is only used as the read-only Freebuff
+  Desktop list.
+- The Freebuff CLI launcher defaults to `~/Work`.- Freebuff Desktop cloud projects are listed nowhere in the map on
   purpose: their code is not on this machine.

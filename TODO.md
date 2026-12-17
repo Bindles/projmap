@@ -8,7 +8,7 @@
 - [x] Check the card home, project page, add-folder panel and Freebuff Desktop section on screen; fixed layout issues.
 - [x] Show all Freebuff Desktop projects: local folders and cloud projects, with a fallback to state.json.bak.
 - [x] Fix Freebuff Desktop section layout and project page two-column card widths.
-- [ ] Test the hidden lock strip on a real folder when the user asks (covered on temp folders in tests).
+- [x] Retire the hidden lock strip tool. `.freebuff/project-id` is read-only now (BuffDeck/Bufferx use it).
 - [x] Add a "Copy path" button to Freebuff Desktop rows (optional).
 - [x] Add real screenshots to the website (docs/screenshots/).
 - [x] Add the "Add to map" button on Freebuff Desktop local rows (map entry only, real project name).
@@ -17,3 +17,13 @@
 - [x] Add keyboard shortcuts help panel (press ? or use the sidebar row).
 - [x] Fix card meta and language legend truncation at 1040 px.
 - [x] Polish copy, singular/plural counts, reflog prefix, screenshots, docs and version 1.0.0.
+- [x] Simplify the UI: plain view names, compact home header, simpler cards, quiet sidebar rows, compact Freebuff Desktop section.
+- [x] Fix New project: show errors inside the panel, refocus the root on click, accept Enter/return.
+- [x] Make projects impossible to lose: archive removed entries, merge the backup on every load, restore archived entries when folders return.
+- [x] Freebuff Desktop default folder is now ~/Work/desktop (legacy hidden folder as fallback); Freebuff CLI launcher starts in ~/Work.
+- [x] Tile 2 projects side by side from the project page (Tile 2 -> pick -> Single view).
+- [x] BuffDeck compatibility step 1: honor BUFFDECK_HOME and BUFFDECK_DESKTOP_HOME; read .freebuff/project-id read-only (see BUFFDECK.md).
+- [x] BuffDeck compatibility step 2: read local BuffDeck status (buffdeck --fleet-json) and show one session line on the project page (needs buffdeck on PATH or PROJMAP_BUFFDECK_BIN).
+- [x] BuffDeck compatibility step 3: New chat hands off to BuffDeck when its helper supports open-folder, with foot fallback; BuffDeck agent asked for the helper.
+- [ ] BuffDeck agent: add `buffdeck-msg open-folder <folder>` and put `buffdeck` on PATH (or tell ProjMap the path).
+- [ ] Optional: read Bufferx registry read-only on the Linux hub and show home PC/live copy chips.

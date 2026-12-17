@@ -22,7 +22,7 @@ The home screen shows each project as a card. A card has:
 - a few numbers: files, lines, commits.
 
 The sidebar has four human views instead of a folder tree: **All projects**,
-**Needs a hand**, **On a roll**, and **Resting**. Each view has a count. You
+**Needs work**, **Active**, and **Resting**. Each view has a count. You
 open the app and you see what needs you first.
 
 ## The numbers are simple on purpose
@@ -66,13 +66,12 @@ or open it in an editor. Set `PROJMAP_ROOT` to point the app at another folder.
 without overwriting anything. **Add existing folder** (`Ctrl+O`) links a
 folder from anywhere on disk into the map without moving it.
 
-## A hidden tool for an annoying lock
+## The project id stays untouched
 
 Freebuff Desktop puts a `.freebuff/project-id` file inside each project folder.
-That id ties the folder to a Freebuff Desktop account. Open a project page and
-press `Ctrl+Shift+U` to see it. If you choose to strip it, ProjMap removes only
-that id file (and the `.freebuff` folder if it becomes empty). It never touches
-the desktop app's own data outside the folder.
+BuffDeck and Bufferx use that id as the stable project id. ProjMap shows it on
+the project page and only reads it. ProjMap never changes or removes the file,
+and it never touches the desktop app's own data outside the folder.
 
 ## Built small
 
