@@ -25,5 +25,7 @@
 - [x] BuffDeck compatibility step 1: honor BUFFDECK_HOME and BUFFDECK_DESKTOP_HOME; read .freebuff/project-id read-only (see BUFFDECK.md).
 - [x] BuffDeck compatibility step 2: read local BuffDeck status (buffdeck --fleet-json) and show one session line on the project page (needs buffdeck on PATH or PROJMAP_BUFFDECK_BIN).
 - [x] BuffDeck compatibility step 3: New chat hands off to BuffDeck when its helper supports open-folder, with foot fallback; BuffDeck agent asked for the helper.
-- [ ] BuffDeck agent: add `buffdeck-msg open-folder <folder>` and put `buffdeck` on PATH (or tell ProjMap the path).
-- [ ] Optional: read Bufferx registry read-only on the Linux hub and show home PC/live copy chips.
+- [x] Follow moved folders: store `.freebuff/project-id` in the map and offer **Update path** when the same id is found at a new folder (never auto-move).
+- [x] Optional: read Bufferx registry + live-copy records read-only (`registry.json`, `live-copy/*.json`) and show `home PC` / `policy` / `live copy` on the project page (match by project-id or path).
+- [ ] BuffDeck agent: add `buffdeck-msg open-folder <folder>` to the helper. `buffdeck` is now on PATH (verified Dec 17), but `buffdeck-msg help` still has no `open-folder`, so ProjMap keeps the foot fallback.
+- [x] Visual check in private headless sway at 1240x1000: Bufferx line on the demo page; **Update path** on a missing ghost project (opened moved-ghost, merged visits).

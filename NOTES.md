@@ -8,7 +8,7 @@ Detailed handoff for the next dev session. Read this before you change code.
 - Website: https://bindles.github.io/projmap/ (GitHub Pages from `docs/`).
 - Release: v1.0.0 with a Linux x86_64 tarball (v0.2.0 was before it).
 - Build: `cargo build --release` is clean (no warnings), clippy clean.
-- Tests: `cargo test --release` -> 23 pass (16 in `projects.rs`, 7 in `stats.rs`).
+- Tests: `cargo test --release` -> 31 pass (25 in `projects.rs`, 6 in `stats.rs`).
 - Binary: `~/Projects/projmap/target/release/projmap`.
 - Launcher: `~/.local/share/applications/projmap.desktop`.
 - GUI was checked with `grim` screenshots at 1240x1100 and 1040x860.
@@ -17,6 +17,26 @@ Detailed handoff for the next dev session. Read this before you change code.
 
 ## What changed in the latest rounds
 
+- Completion tasks (Dec 17):
+  - Bufferx read-only line on the project page: reads `registry.json` and
+    `live-copy/*.json` from `PROJMAP_FBX_DIR` / `$XDG_CONFIG_HOME/fbx` /
+    `~/.config/fbx` (honors `FBX_LIVE_COPY_DIR`), matches by
+    `.freebuff/project-id` first and path second, and shows one quiet line:
+    `Bufferx · home PC: ... · policy: ... · live copy: ...`. Missing or
+    broken files are ignored. No writes, no network; cached per load/refresh.
+  - Moved folders: `Project.project_id` is now stored in `.projmap.json`
+    from `.freebuff/project-id` (read-only). A missing entry whose id is
+    found in another map entry or a Freebuff Desktop local folder shows an
+    **Update path** button on the project page (`update_project_path`).
+    Visits stay, a duplicate entry is merged, and no file moves on disk.
+  - BuffDeck helper check on Dec 17: `buffdeck` is on PATH, but
+    `buffdeck-msg help` still has no `open-folder`, so the handoff stays
+    blocked on the BuffDeck agent. ProjMap keeps the foot + freebuff fallback.
+  - Checked in private headless sway at 1240x1000 with a test root and a
+    fake Bufferx registry: the demo page showed
+    `Bufferx · home PC: LEGIONPC · policy: exclusive · live copy: LEGIONPC`;
+    clicking **Update path** on a missing ghost project opened moved-ghost,
+    merged visits into its map entry and left the folder untouched.
 - Simpler UI + safety round:
   - Views renamed to plain words: All projects, Needs work, Active, Resting.
   - Home: stat tiles replaced by one compact totals line; cards show name,
@@ -108,12 +128,15 @@ Detailed handoff for the next dev session. Read this before you change code.
   charts. Do not add a framework on top. Keep it one file until it hurts.
 - `src/projects.rs`: map file (`~/Projects/.projmap.json`), disk sync,
   `create_project`, `add_existing` / `add_existing_named`, `ensure_structure`,
-  `make_first_commit`, `remove_project`, `git_info`, `touch` (frecency),
-  `freebuff_lock` (read-only `.freebuff/project-id`), `freebuff_projects`
-  (read-only state.json + `.bak` + `local-projects/` scan, local and cloud),
-  `buffdeck_home`, `buffdeck_bin`, `buffdeck_helper`,
-  `buffdeck_supports_open_folder`, `buffdeck_sessions` / `buffdeck_line_for`
-  (read-only `buffdeck --fleet-json`). No strip helper exists anymore.
+  `make_first_commit`, `remove_project`, `update_project_path`,
+  `moved_path_for`, `git_info`, `touch` (frecency), `freebuff_lock`
+  (read-only `.freebuff/project-id`), `freebuff_projects` (read-only
+  state.json + `.bak` + `local-projects/` scan, local and cloud), `fbx_dir` /
+  `fbx_registry_path` / `fbx_projects` / `fbx_line_for` (read-only Bufferx
+  registry + live-copy records), `buffdeck_home`, `buffdeck_bin`,
+  `buffdeck_helper`, `buffdeck_supports_open_folder`, `buffdeck_sessions` /
+  `buffdeck_line_for` (read-only `buffdeck --fleet-json`). No strip helper
+  exists anymore.
 - `src/stats.rs`: file/language scan, 14-day activity, recent commits,
   largest files, TODO counts, health score, `dir_size`, frecency helpers,
   parallel helpers (`project_stats_many`, `measure_dirs_many`).
@@ -188,9 +211,12 @@ Detailed handoff for the next dev session. Read this before you change code.
 - Add folder (`Ctrl+O`): type a path (`~` works), Enter adds it to
   `.projmap.json`. Nothing is moved.
 - Project page meta: read-only `.freebuff/project-id` (from `ids`,
-  refreshed on load/select/refresh) and one BuffDeck session line from
-  `buffdeck --fleet-json` when a session cwd matches the folder. The strip
-  tool was retired; ProjMap never changes `.freebuff/project-id`.
+  refreshed on load/select/refresh), one BuffDeck session line from
+  `buffdeck --fleet-json` when a session cwd matches the folder, and one
+  Bufferx line from `fbx` (loaded on load/refresh). The strip tool was
+  retired; ProjMap never changes `.freebuff/project-id`. Missing entries
+  read `moved_links` (rebuilt on load/refresh from project ids) and show
+  **Update path** when a folder with the same project id exists elsewhere.
 - BuffDeck handoff: `buffdeck_supports_open_folder()` checks
   `buffdeck-msg help` for `open-folder`. If true, New chat shows
   **Chat in BuffDeck** and runs `buffdeck-msg open-folder <folder>`
@@ -255,11 +281,12 @@ the project page. It never removes it (the old strip tool is gone).
    that looks off at their window size or theme. Fix what they see.
 2. **BuffDeck open-folder contract.** Ask the BuffDeck agent for
    `buffdeck-msg open-folder <folder>` (and a way to see live session
-   status locally) so Chat in BuffDeck works end to end.
-3. **Non-destructive cleanup helper.** Show the 40 GB total and per-project
-   size for Freebuff Desktop folders. Never delete without a clear yes.
-4. **Palette extras.** Recent-first empty state, or path segments in search.
-   Spaces already work.
+   status locally) so Chat in BuffDeck works end to end. `buffdeck` is on
+   PATH now; the helper still has no `open-folder` (checked Dec 17).
+3. **Size display is built.** Show sizes gives per-folder and total size,
+   read-only. Any delete/cleanup helper stays out unless the user asks.
+4. **Palette extras.** Quick jump already matches names and full paths.
+   Home search still matches names only; path segments there are optional.
 
 ## Verify
 

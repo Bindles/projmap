@@ -66,6 +66,16 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   when the folder has one. ProjMap only reads it and never changes or
   removes it. BuffDeck and Bufferx use the same id as the stable project
   identity.
+- **Moved folders**: the map keeps `.freebuff/project-id` in each entry.
+  When a folder moves and the same id shows up in another folder (in the
+  root or a Freebuff Desktop local folder), the missing project shows
+  **Update path**. Visits stay, duplicates merge, and no file on disk moves.
+- **Bufferx (read-only)**: when `~/.config/fbx/registry.json` exists, the
+  project page shows one quiet Bufferx line (`home PC: ... · policy: ... ·
+  live copy: ...`), matched by `.freebuff/project-id` or folder path.
+  `PROJMAP_FBX_DIR` overrides the Bufferx config folder (default
+  `$XDG_CONFIG_HOME/fbx` then `~/.config/fbx`). ProjMap never writes Bufferx
+  files and runs no Bufferx commands.
 - **BuffDeck**: when BuffDeck is running and its helper supports
   `open-folder`, the New chat button becomes **Chat in BuffDeck** and opens
   the project folder in a BuffDeck Deck tab. Without that helper, it falls
@@ -148,11 +158,15 @@ Each project gets a score from 0 to 100:
       "path": "/home/you/Projects/projmap",
       "created_unix": 1765830000,
       "visits": 4,
-      "last_opened_unix": 1765900000
+      "last_opened_unix": 1765900000,
+      "project_id": "5505cb5c-1bf3-40a9-8891-e30810e11b0f"
     }
   ]
 }
 ```
+
+`project_id` is optional and comes from `.freebuff/project-id` when the
+folder has one.
 
 It does not depend on any login, account or tool config. Set `PROJMAP_ROOT`
 to use a different root folder:

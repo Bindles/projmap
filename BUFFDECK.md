@@ -1,7 +1,7 @@
 # ProjMap + BuffDeck compatibility plan
 
-Status: decisions taken 2026-12-17. Steps 1-3 (ProjMap side) are in place. The
-remaining contract work is on the BuffDeck side.
+Status: decisions taken 2026-12-17. Steps 1-3 and the ProjMap side of steps
+5-6 are in place. The remaining contract work is on the BuffDeck side.
 
 ProjMap is the light project map (folders, git health, visits, project pages).
 BuffDeck is the Linux control deck for Freebuff (CLI account tabs, sessions,
@@ -114,11 +114,13 @@ should fit that role: light, local, read-only toward other tools.
 - ProjMap never calls `hyprctl` and never launches extra desktop profiles.
 - BuffDeck keeps the max-2-signed-in cap and the profile/account logic.
 
-### Step 5 - Linux hub view (Bufferx, optional, read-only)
-- If `~/.config/fbx/registry.json` exists, read it read-only and match
-  projects by `.freebuff/project-id` or path.
-- Show a quiet chip on a project: `home PC: LEGIONPC`, `policy: exclusive`,
-  `live copy: <PC>`. Never write registry or `.freebuff/fbx-*`.
+### Step 5 - Linux hub view (Bufferx, optional, read-only) - done
+- Reads `registry.json` and `live-copy/*.json` from `PROJMAP_FBX_DIR` >
+  `$XDG_CONFIG_HOME/fbx` > `~/.config/fbx` (honors `FBX_LIVE_COPY_DIR`).
+- Matches projects by `.freebuff/project-id` first, then path, and shows
+  one quiet line on the project page: `Bufferx · home PC: LEGIONPC ·
+  policy: exclusive · live copy: <PC>`. Missing or broken files hide it.
+- Read-only: never writes registry, live-copy records or `.freebuff/fbx-*`.
 - Later: when BuffDeck Fleet is sharing, read its local snapshot to show
   which other PC has a matching project (`On: PC-B`). ProjMap still opens
   no socket; it reads BuffDeck's local snapshot or `--fleet-json`.
@@ -127,9 +129,10 @@ should fit that role: light, local, read-only toward other tools.
 
 ### Step 6 - No project lost, across the hub
 - ProjMap keeps its archive + backup merge rule.
-- Project identity `.freebuff/project-id` lets ProjMap match a project after
-  a folder move (same id, new path), so the map entry can follow the move
-  with a small "Folder moved? Update path" action. Never auto-move.
+- Done: the map stores `.freebuff/project-id` in each project entry. When a
+  missing entry's id is found in another map entry or a Freebuff Desktop
+  local folder, the project page offers **Update path**. Visits stay, a
+  duplicate entry is merged, and files never move. Never auto-move.
 - BuffDeck keeps `restore.json` for tabs; Bufferx keeps copy/lock state.
 - No shared writable file between the apps.
 
@@ -180,14 +183,18 @@ should fit that role: light, local, read-only toward other tools.
   `buffdeck` on PATH). One quiet line on the project page when an account
   cwd matches the folder.
 - Project id: `.freebuff/project-id`.
+- Bufferx: `registry.json` + `live-copy/*.json` under `PROJMAP_FBX_DIR` >
+  `$XDG_CONFIG_HOME/fbx` > `~/.config/fbx` (or `FBX_LIVE_COPY_DIR` for the
+  live-copy folder), matched by project id or path. Read-only.
 
 ## Still needed from the BuffDeck agent
 
 1. Add `buffdeck-msg open-folder <folder>` (loopback `POST /ctl/open-folder`)
    and list it in `buffdeck-msg help`. It should pick the next free account
-   tab and start it in that folder.
-2. Put the `buffdeck` binary on PATH (or set `PROJMAP_BUFFDECK_BIN`) so the
-   session line works. Extra: `--status-json` with live tab folders.
+   tab and start it in that folder. Checked Dec 17: `buffdeck-msg help`
+   still has no `open-folder`.
+2. `buffdeck` is on PATH now (verified Dec 17), so the session line works.
+   Extra: `--status-json` with live tab folders.
 3. Accept `~/Work/desktop` as the default desktop folder, or set
    `BUFFDECK_DESKTOP_HOME=$HOME/Work/desktop` in the shared environment.
 
