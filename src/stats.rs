@@ -1,5 +1,5 @@
-//! Project stats for the fun dashboard: files, lines, language mix, git
-//! activity, TODO progress and a health score.
+//! Project stats for the dashboard: files, lines, language mix, git
+//! activity, recent commits, TODO progress and a health score.
 
 use crate::projects::{checks, git_info, Checks};
 use std::collections::HashMap;
@@ -46,6 +46,13 @@ pub struct DayBar {
 }
 
 #[derive(Clone, Debug)]
+pub struct CommitInfo {
+    pub short: String,
+    pub subject: String,
+    pub ts: u64,
+}
+
+#[derive(Clone, Debug)]
 pub struct ProjectStats {
     pub files: u64,
     pub dirs: u64,
@@ -61,6 +68,11 @@ pub struct ProjectStats {
     pub health: u32,
     pub rank: &'static str,
     pub is_repo: bool,
+    pub branches: u64,
+    pub born_ts: u64,
+    pub last_ts: u64,
+    pub recent_log: Vec<CommitInfo>,
+    pub largest_files: Vec<(String, u64)>,
 }
 
 impl ProjectStats {
@@ -233,12 +245,80 @@ pub fn rank_color(health: u32) -> u32 {
     }
 }
 
-fn scan_tree(path: &Path) -> (u64, u64, u64, u64, Vec<LangSlice>) {
+pub fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn relative(ts: u64, now: u64) -> String {
+    if ts == 0 {
+        return "never".into();
+    }
+    if ts >= now {
+        return "just now".into();
+    }
+    let d = now - ts;
+    if d < 60 {
+        "just now".into()
+    } else if d < 3600 {
+        format!("{}m ago", d / 60)
+    } else if d < DAY {
+        format!("{}h ago", d / 3600)
+    } else if d < DAY * 30 {
+        format!("{}d ago", d / DAY)
+    } else if d < DAY * 365 {
+        format!("{}mo ago", d / (DAY * 30))
+    } else {
+        format!("{}y ago", d / (DAY * 365))
+    }
+}
+
+pub fn relative_time(ts: u64) -> String {
+    relative(ts, now_secs())
+}
+
+/// Merge the languages of many projects into one list (top 6 + Other).
+pub fn merge_languages<'a>(stats: impl Iterator<Item = &'a ProjectStats>) -> Vec<LangSlice> {
+    let mut map: HashMap<String, u64> = HashMap::new();
+    for s in stats {
+        for l in &s.languages {
+            *map.entry(l.name.clone()).or_insert(0) += l.lines;
+        }
+    }
+    let mut langs: Vec<LangSlice> = map
+        .into_iter()
+        .map(|(name, lines)| LangSlice { name, lines })
+        .collect();
+    langs.sort_by(|a, b| b.lines.cmp(&a.lines).then(a.name.cmp(&b.name)));
+    if langs.len() > 6 {
+        let rest: u64 = langs[6..].iter().map(|l| l.lines).sum();
+        langs.truncate(6);
+        langs.push(LangSlice {
+            name: "Other".into(),
+            lines: rest,
+        });
+    }
+    langs
+}
+
+struct Scanned {
+    files: u64,
+    dirs: u64,
+    bytes: u64,
+    lines: u64,
+    languages: Vec<LangSlice>,
+    largest: Vec<(String, u64)>,
+}
+
+fn scan_tree(path: &Path) -> Scanned {
     let mut files = 0u64;
     let mut dirs = 0u64;
     let mut bytes_total = 0u64;
     let mut lines_total = 0u64;
     let mut by_lang: HashMap<&'static str, u64> = HashMap::new();
+    let mut all_files: Vec<(String, u64)> = Vec::new();
     let mut stack = vec![path.to_path_buf()];
     let mut budget = 4000usize;
 
@@ -284,6 +364,12 @@ fn scan_tree(path: &Path) -> (u64, u64, u64, u64, Vec<LangSlice>) {
             };
             files += 1;
             bytes_total += meta.len();
+            let rel = p
+                .strip_prefix(path)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .to_string();
+            all_files.push((rel, meta.len()));
             let ext = p
                 .extension()
                 .and_then(|e| e.to_str())
@@ -325,7 +411,18 @@ fn scan_tree(path: &Path) -> (u64, u64, u64, u64, Vec<LangSlice>) {
             lines: rest,
         });
     }
-    (files, dirs, bytes_total, lines_total, langs)
+
+    all_files.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    all_files.truncate(4);
+
+    Scanned {
+        files,
+        dirs,
+        bytes: bytes_total,
+        lines: lines_total,
+        languages: langs,
+        largest: all_files,
+    }
 }
 
 fn git_count(dir: &Path, args: &[&str]) -> Option<String> {
@@ -336,22 +433,18 @@ fn git_count(dir: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 pub fn project_stats(path: &Path) -> ProjectStats {
     let chk = checks(path);
     let info = git_info(path);
     let has_github = info.is_repo && !info.github.is_empty();
-    let (files, dirs, bytes, lines, languages) = scan_tree(path);
+    let scanned = scan_tree(path);
 
     let mut commits = 0u64;
     let mut dirty = false;
+    let mut branches = 0u64;
+    let mut born_ts = 0u64;
     let mut stamps: Vec<u64> = Vec::new();
+    let mut recent_log: Vec<CommitInfo> = Vec::new();
     if info.is_repo {
         commits = git_count(path, &["rev-list", "--count", "HEAD"])
             .and_then(|s| s.parse().ok())
@@ -359,10 +452,27 @@ pub fn project_stats(path: &Path) -> ProjectStats {
         dirty = git_count(path, &["status", "--porcelain"])
             .map(|s| !s.is_empty())
             .unwrap_or(false);
+        branches = git_count(path, &["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+            .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count() as u64)
+            .unwrap_or(0);
+        born_ts = git_count(path, &["log", "--max-parents=0", "--format=%at"])
+            .and_then(|s| s.lines().filter_map(|l| l.trim().parse::<u64>().ok()).min())
+            .unwrap_or(0);
         if let Some(log) = git_count(path, &["log", "-n", "400", "--format=%at"]) {
             for line in log.lines() {
                 if let Ok(t) = line.trim().parse::<u64>() {
                     stamps.push(t);
+                }
+            }
+        }
+        if let Some(log) = git_count(path, &["log", "-n", "5", "--format=%h%x1f%at%x1f%s"]) {
+            for line in log.lines() {
+                let mut it = line.splitn(3, '\u{1f}');
+                let short = it.next().unwrap_or("").trim().to_string();
+                let ts = it.next().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
+                let subject = it.next().unwrap_or("").trim().to_string();
+                if !short.is_empty() {
+                    recent_log.push(CommitInfo { short, subject, ts });
                 }
             }
         }
@@ -408,12 +518,16 @@ pub fn project_stats(path: &Path) -> ProjectStats {
         readme_bytes,
     );
 
+    let last_ts = stamps.iter().max().copied().unwrap_or_else(|| {
+        recent_log.iter().map(|c| c.ts).max().unwrap_or(0)
+    });
+
     ProjectStats {
-        files,
-        dirs,
-        bytes,
-        lines,
-        languages,
+        files: scanned.files,
+        dirs: scanned.dirs,
+        bytes: scanned.bytes,
+        lines: scanned.lines,
+        languages: scanned.languages,
         commits,
         dirty,
         activity,
@@ -423,6 +537,11 @@ pub fn project_stats(path: &Path) -> ProjectStats {
         health,
         rank: rank_for(health),
         is_repo: info.is_repo,
+        branches,
+        born_ts,
+        last_ts,
+        recent_log,
+        largest_files: scanned.largest,
     }
 }
 
@@ -507,6 +626,18 @@ mod tests {
     }
 
     #[test]
+    fn relative_time_reads_nice() {
+        let now = 1_700_000_000;
+        assert_eq!(relative(0, now), "never");
+        assert_eq!(relative(now - 10, now), "just now");
+        assert_eq!(relative(now - 90, now), "1m ago");
+        assert_eq!(relative(now - 7200, now), "2h ago");
+        assert_eq!(relative(now - 3 * DAY, now), "3d ago");
+        assert_eq!(relative(now - 70 * DAY, now), "2mo ago");
+        assert_eq!(relative(now - 400 * DAY, now), "1y ago");
+    }
+
+    #[test]
     fn health_and_rank_rise_with_structure() {
         let empty = Checks {
             readme: false,
@@ -549,6 +680,56 @@ mod tests {
         assert_eq!(s.todo_open, 1);
         assert_eq!(s.activity.len(), ACTIVITY_DAYS);
         assert!(s.health > 0);
+        assert!(s.branches >= 1);
+        assert!(!s.largest_files.is_empty());
+        assert!(s.commits >= 1);
+        assert!(!s.recent_log.is_empty());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn languages_merge_across_projects() {
+        let a = ProjectStats {
+            files: 0,
+            dirs: 0,
+            bytes: 0,
+            lines: 0,
+            languages: vec![LangSlice {
+                name: "Rust".into(),
+                lines: 10,
+            }],
+            commits: 0,
+            dirty: false,
+            activity: vec![],
+            recent_commits: 0,
+            todo_done: 0,
+            todo_open: 0,
+            health: 0,
+            rank: "",
+            is_repo: false,
+            branches: 0,
+            born_ts: 0,
+            last_ts: 0,
+            recent_log: vec![],
+            largest_files: vec![],
+        };
+        let b = ProjectStats {
+            lines: 0,
+            languages: vec![
+                LangSlice {
+                    name: "Rust".into(),
+                    lines: 5,
+                },
+                LangSlice {
+                    name: "Markdown".into(),
+                    lines: 30,
+                },
+            ],
+            ..a.clone()
+        };
+        let merged = merge_languages([&a, &b].into_iter());
+        assert_eq!(merged[0].name, "Markdown");
+        assert_eq!(merged[1].name, "Rust");
+        assert_eq!(merged[1].lines, 15);
     }
 }
