@@ -35,6 +35,22 @@ words, grouped by how they feel, not by folder paths.
 - Stats skip `.git`, `target`, `node_modules`, build folders and binaries.
   They are cached and only recomputed on select, create, fix or refresh.
 
+## Where Freebuff Desktop keeps projects
+
+Freebuff Desktop saves its own projects under `~/.config/freebuff-desktop/`:
+
+- `local-projects/<uuid>/` holds the real local project folders (the
+  folder name is a UUID, not the project name).
+- `cloud-projects/<hash>/` holds only empty `.freebuff/` stubs for cloud
+  projects. Their code lives on codebuff.com.
+- `projects/<hash>-<uuid>/` holds chat state (`project.json` and
+  `desktop-v2.db`), not source code.
+- `state.json` maps each path to its real project name, location and
+  account. That file is the index.
+
+ProjMap does not move or import these folders. See `NOTES.md` for the
+full list and developer notes.
+
 ## Keyboard
 
 - `/` search cards
