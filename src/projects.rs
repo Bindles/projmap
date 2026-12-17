@@ -30,6 +30,9 @@ pub struct Project {
     /// Last time the project was opened or launched (unix seconds).
     #[serde(default)]
     pub last_opened_unix: u64,
+    /// Stable Freebuff project id from `.freebuff/project-id` (read-only).
+    #[serde(default)]
+    pub project_id: String,
     /// True when the folder is not on disk right now. The map keeps the entry.
     #[serde(skip)]
     pub missing: bool,
@@ -495,6 +498,7 @@ fn push_project(found: &mut Vec<Project>, path: &Path) {
         created_unix: 0,
         visits: 0,
         last_opened_unix: 0,
+        project_id: String::new(),
         missing: false,
     });
 }
@@ -614,18 +618,26 @@ impl Registry {
         }
         archived = still_archived;
 
-        // Keep entries whose folder is gone for now (unplugged drive, moved
-        // folder). Mark them missing and restore them when the folder returns.
-        for p in &mut projects {
-            p.missing = !Path::new(&p.path).is_dir();
-        }
-
         // Pick up every project folder on disk that is not in the map yet.
         let found = discover_projects(&root);
         for p in found {
             if !projects.iter().any(|q| q.path == p.path) {
                 projects.push(p);
                 changed = true;
+            }
+        }
+
+        // Keep entries whose folder is gone (unplugged drive, moved folder).
+        // For folders that are here, remember `.freebuff/project-id` so a
+        // later move can be matched by the same stable id.
+        for p in &mut projects {
+            p.missing = !Path::new(&p.path).is_dir();
+            if !p.missing {
+                let id = freebuff_lock(Path::new(&p.path)).unwrap_or_default();
+                if p.project_id != id {
+                    p.project_id = id;
+                    changed = true;
+                }
             }
         }
 
@@ -693,6 +705,7 @@ impl Registry {
             created_unix: unix_now(),
             visits: 0,
             last_opened_unix: 0,
+            project_id: freebuff_lock(&dir).unwrap_or_default(),
             missing: false,
         };
         if let Err(e) = ensure_structure(&dir, name) {
@@ -761,6 +774,7 @@ impl Registry {
             created_unix: unix_now(),
             visits: 0,
             last_opened_unix: 0,
+            project_id: freebuff_lock(&path).unwrap_or_default(),
             missing: false,
         };
         self.projects.push(project.clone());
@@ -782,6 +796,59 @@ impl Registry {
         }
         self.save();
         true
+    }
+
+    /// Point a map entry at a new folder for the same project. Visits stay.
+    /// Never moves or changes files on disk. If the new folder is already in
+    /// the map, merge the old entry's visits into it and drop the duplicate.
+    pub fn update_project_path(&mut self, old_path: &str, raw_new: &str) -> Result<Project, String> {
+        let old_path = old_path.trim();
+        let raw_new = raw_new.trim();
+        if raw_new.is_empty() {
+            return Err("Choose a folder path.".into());
+        }
+        let canonical = fs::canonicalize(raw_new)
+            .map_err(|_| format!("No such folder: {raw_new}"))?;
+        if !canonical.is_dir() {
+            return Err(format!("Not a folder: {}", canonical.display()));
+        }
+        let new_path = canonical.to_string_lossy().to_string();
+        let Some(old_pos) = self.projects.iter().position(|p| p.path == old_path) else {
+            return Err("That project is not in the map.".into());
+        };
+        if old_path == new_path {
+            return Ok(self.projects[old_pos].clone());
+        }
+        let old = self.projects[old_pos].clone();
+        let id = freebuff_lock(&canonical).unwrap_or_default();
+        let other = self
+            .projects
+            .iter()
+            .position(|p| p.path == new_path)
+            .filter(|&pos| pos != old_pos);
+        if let Some(pos) = other {
+            let mut target = self.projects[pos].clone();
+            target.visits = target.visits.saturating_add(old.visits);
+            target.last_opened_unix = target.last_opened_unix.max(old.last_opened_unix);
+            if target.created_unix == 0 {
+                target.created_unix = old.created_unix;
+            }
+            if target.project_id.is_empty() {
+                target.project_id = id;
+            }
+            target.missing = false;
+            self.projects[pos] = target.clone();
+            self.projects.remove(old_pos);
+            self.save();
+            return Ok(target);
+        }
+        let mut entry = old;
+        entry.path = new_path;
+        entry.project_id = id;
+        entry.missing = false;
+        self.projects[old_pos] = entry.clone();
+        self.save();
+        Ok(entry)
     }
 }
 
@@ -1101,6 +1168,245 @@ pub fn freebuff_lock(path: &Path) -> Option<String> {
         None
     } else {
         Some(id)
+    }
+}
+
+/// Find a different folder that carries the same `.freebuff/project-id`.
+/// `candidates` are (folder path, project id) pairs. Never moves anything.
+pub fn moved_path_for(old: &Project, candidates: &[(String, String)]) -> Option<String> {
+    let id = old.project_id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    candidates
+        .iter()
+        .find(|(path, cid)| {
+            path != &old.path
+                && !cid.trim().is_empty()
+                && cid.trim().eq_ignore_ascii_case(id)
+                && Path::new(path).is_dir()
+        })
+        .map(|(path, _)| path.clone())
+}
+
+/// Bufferx config folder: `PROJMAP_FBX_DIR`, else `XDG_CONFIG_HOME/fbx`,
+/// else `~/.config/fbx`. Read-only in ProjMap.
+pub fn fbx_dir() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+    let override_dir = std::env::var("PROJMAP_FBX_DIR").ok();
+    fbx_dir_from(override_dir.as_deref(), xdg.as_deref(), &home)
+}
+
+fn fbx_dir_from(projmap: Option<&str>, xdg: Option<&str>, home: &str) -> PathBuf {
+    if let Some(d) = projmap.map(str::trim).filter(|d| !d.is_empty()) {
+        return PathBuf::from(d);
+    }
+    if let Some(d) = xdg.map(str::trim).filter(|d| !d.is_empty()) {
+        return PathBuf::from(d).join("fbx");
+    }
+    PathBuf::from(home).join(".config").join("fbx")
+}
+
+/// Path to Bufferx's registry file (read-only).
+pub fn fbx_registry_path() -> PathBuf {
+    fbx_dir().join("registry.json")
+}
+
+/// One project record from Bufferx's registry and live-copy records.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FbxProject {
+    pub name: String,
+    pub path: String,
+    pub id: String,
+    pub policy: String,
+    pub home_pc: String,
+    pub live_copy_pc: String,
+}
+
+#[derive(Clone, Debug, Default)]
+struct FbxLiveCopy {
+    project_id: String,
+    project: String,
+    home_pc: String,
+    home_path: String,
+    live_pc: String,
+}
+
+fn norm_path_key(p: &str) -> String {
+    p.replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+fn load_fbx_live_copies(dir: &Path) -> Vec<FbxLiveCopy> {
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir(dir) else {
+        return out;
+    };
+    for ent in rd.flatten() {
+        if !ent.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            continue;
+        }
+        if ent.path().extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(ent.path()) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let field = |k: &str| {
+            v.get(k)
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        let mut live_pc = String::new();
+        if let Some(copies) = v.get("copies").and_then(|c| c.as_array()) {
+            for c in copies {
+                let role = c.get("role").and_then(|r| r.as_str()).unwrap_or("");
+                let pc = c.get("pc").and_then(|r| r.as_str()).unwrap_or("").trim();
+                if role.eq_ignore_ascii_case("home") && !pc.is_empty() {
+                    live_pc = pc.to_string();
+                    break;
+                }
+            }
+        }
+        let rec = FbxLiveCopy {
+            project_id: field("project_id"),
+            project: field("project"),
+            home_pc: field("home_pc"),
+            home_path: field("home_path"),
+            live_pc,
+        };
+        if !rec.project_id.is_empty() || !rec.home_path.is_empty() || !rec.project.is_empty() {
+            out.push(rec);
+        }
+    }
+    out
+}
+
+/// Read Bufferx's registry read-only (`registry.json` + `live-copy/*.json`).
+/// Returns an empty list when the files are missing or broken. Only project
+/// identity, policy, home PC and live-copy PC are used. Never writes.
+pub fn fbx_projects(registry_path: &Path) -> Vec<FbxProject> {
+    let Ok(text) = fs::read_to_string(registry_path) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(arr) = value.get("projects").and_then(|p| p.as_array()) else {
+        return Vec::new();
+    };
+    let live_dir = std::env::var("FBX_LIVE_COPY_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            registry_path
+                .parent()
+                .map(|p| p.join("live-copy"))
+                .unwrap_or_else(|| PathBuf::from("live-copy"))
+        });
+    let records = load_fbx_live_copies(&live_dir);
+    let mut out = Vec::new();
+    for p in arr {
+        let field = |k: &str| {
+            p.get(k)
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        let name = field("name");
+        let path = field("path");
+        let id = field("id");
+        if name.is_empty() && path.is_empty() && id.is_empty() {
+            continue;
+        }
+        let policy = field("policy");
+        let home_pc = field("home_pc");
+        let rec = records.iter().find(|r| {
+            (!id.is_empty()
+                && !r.project_id.is_empty()
+                && r.project_id.eq_ignore_ascii_case(&id))
+                || (!path.is_empty()
+                    && !r.home_path.is_empty()
+                    && norm_path_key(&r.home_path) == norm_path_key(&path))
+                || (id.is_empty()
+                    && !name.is_empty()
+                    && !r.project.is_empty()
+                    && r.project.eq_ignore_ascii_case(&name))
+        });
+        let live_copy_pc = rec
+            .map(|r| {
+                if !r.live_pc.is_empty() {
+                    r.live_pc.clone()
+                } else {
+                    r.home_pc.clone()
+                }
+            })
+            .filter(|s| !s.is_empty())
+            .or_else(|| (!home_pc.is_empty()).then(|| home_pc.clone()))
+            .unwrap_or_default();
+        let home_pc = if home_pc.is_empty() {
+            rec.map(|r| r.home_pc.clone()).unwrap_or_default()
+        } else {
+            home_pc
+        };
+        let name = if name.is_empty() {
+            path.rsplit(['/', '\\'])
+                .next()
+                .unwrap_or("project")
+                .to_string()
+        } else {
+            name
+        };
+        out.push(FbxProject {
+            name,
+            path,
+            id,
+            policy,
+            home_pc,
+            live_copy_pc,
+        });
+    }
+    out
+}
+
+/// One quiet Bufferx line for a project, matched by `.freebuff/project-id`
+/// first and folder path second. Returns None when nothing matches.
+pub fn fbx_line_for(
+    projects: &[FbxProject],
+    project_id: Option<&str>,
+    folder: &str,
+) -> Option<String> {
+    let pid = project_id.map(str::trim).filter(|s| !s.is_empty());
+    let folder_key = norm_path_key(folder);
+    let hit = projects.iter().find(|p| {
+        pid.map(|id| !p.id.is_empty() && p.id.eq_ignore_ascii_case(id))
+            .unwrap_or(false)
+            || (!p.path.is_empty() && norm_path_key(&p.path) == folder_key)
+    })?;
+    let mut parts: Vec<String> = Vec::new();
+    if !hit.home_pc.is_empty() {
+        parts.push(format!("home PC: {}", hit.home_pc));
+    }
+    if !hit.policy.is_empty() && !hit.policy.eq_ignore_ascii_case("unknown") {
+        parts.push(format!("policy: {}", hit.policy));
+    }
+    if !hit.live_copy_pc.is_empty() {
+        parts.push(format!("live copy: {}", hit.live_copy_pc));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("Bufferx · {}", parts.join(" · ")))
     }
 }
 
@@ -1547,5 +1853,156 @@ mod tests {
         let list = freebuff_projects(&state);
         assert!(list.iter().any(|p| p.path == a.to_string_lossy()));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fbx_dir_prefers_projmap_then_xdg_then_home() {
+        assert_eq!(
+            fbx_dir_from(Some("/p"), Some("/x"), "/home/me"),
+            PathBuf::from("/p")
+        );
+        assert_eq!(
+            fbx_dir_from(None, Some("/x"), "/home/me"),
+            PathBuf::from("/x/fbx")
+        );
+        assert_eq!(
+            fbx_dir_from(Some("  "), Some(""), "/home/me"),
+            PathBuf::from("/home/me/.config/fbx")
+        );
+    }
+
+    #[test]
+    fn bufferx_registry_is_read_only_and_matches_by_id_or_path() {
+        let root = temp_root("fbx");
+        let lc = root.join("live-copy");
+        fs::create_dir_all(&lc).unwrap();
+        fs::write(
+            lc.join("pid-1.json"),
+            r#"{"project_id":"pid-1","project":"Demo","home_pc":"LEGIONPC","home_path":"C:\\work\\demo","copies":[{"pc":"LEGIONPC","path":"C:\\work\\demo","role":"home"}]}"#,
+        )
+        .unwrap();
+        let registry = root.join("registry.json");
+        let original = r#"{
+          "version": 1,
+          "projects": [
+            {"name": "Demo", "path": "C:/work/demo", "id": "pid-1", "policy": "exclusive", "home_pc": "LEGIONPC"},
+            {"name": "Other", "path": "/home/me/other", "id": "pid-2", "policy": "shared", "home_pc": "HUB"}
+          ]
+        }"#;
+        fs::write(&registry, original).unwrap();
+        let list = fbx_projects(&registry);
+        assert_eq!(list.len(), 2);
+        assert_eq!(
+            fbx_line_for(&list, Some("PID-1"), "/unrelated").as_deref(),
+            Some("Bufferx · home PC: LEGIONPC · policy: exclusive · live copy: LEGIONPC")
+        );
+        assert_eq!(
+            fbx_line_for(&list, None, "/home/me/other").as_deref(),
+            Some("Bufferx · home PC: HUB · policy: shared · live copy: HUB")
+        );
+        assert_eq!(fbx_line_for(&list, Some("missing"), "/unrelated"), None);
+        // Reading never changes the registry file.
+        assert_eq!(fs::read_to_string(&registry).unwrap(), original);
+        // Broken or missing files give an empty list, not a panic.
+        fs::write(&registry, "not json").unwrap();
+        assert!(fbx_projects(&registry).is_empty());
+        assert!(fbx_projects(&root.join("missing.json")).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn moved_project_is_matched_by_project_id_and_path_updates() {
+        let root = temp_root("move-root");
+        let mut reg = Registry::load_from(root.clone());
+        let p = reg.create_project("mover").unwrap();
+        let dir = PathBuf::from(&p.path);
+        fs::create_dir_all(dir.join(".freebuff")).unwrap();
+        fs::write(dir.join(".freebuff").join("project-id"), "pid-move\n").unwrap();
+        reg = Registry::load_from(root.clone());
+        let saved = reg
+            .projects
+            .iter()
+            .find(|q| q.name == "mover")
+            .unwrap()
+            .clone();
+        assert_eq!(saved.project_id, "pid-move");
+        reg.touch(&saved.path);
+        let dest = temp_root("move-dest");
+        fs::rename(&saved.path, &dest).unwrap();
+        reg = Registry::load_from(root.clone());
+        let missing = reg
+            .projects
+            .iter()
+            .find(|q| q.name == "mover")
+            .unwrap()
+            .clone();
+        assert!(missing.missing);
+        assert_eq!(missing.project_id, "pid-move");
+        assert_eq!(missing.visits, 1);
+        let dest_str = dest.to_string_lossy().to_string();
+        let candidates = vec![(dest_str.clone(), "pid-move".to_string())];
+        assert_eq!(moved_path_for(&missing, &candidates), Some(dest_str.clone()));
+        let updated = reg.update_project_path(&missing.path, &dest_str).unwrap();
+        assert_eq!(updated.path, dest_str);
+        assert_eq!(updated.visits, 1);
+        assert!(!updated.missing);
+        assert!(dest.join(".freebuff").join("project-id").is_file());
+        let reloaded = Registry::load_from(root.clone());
+        assert_eq!(reloaded.projects.len(), 1);
+        assert_eq!(reloaded.projects[0].path, dest_str);
+        assert!(!reloaded.projects[0].missing);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn update_path_merges_into_existing_entry() {
+        let root = temp_root("merge-root");
+        let mut reg = Registry::load_from(root.clone());
+        let p = reg.create_project("oldname").unwrap();
+        let dir = PathBuf::from(&p.path);
+        fs::create_dir_all(dir.join(".freebuff")).unwrap();
+        fs::write(dir.join(".freebuff").join("project-id"), "pid-merge\n").unwrap();
+        reg = Registry::load_from(root.clone());
+        let old = reg
+            .projects
+            .iter()
+            .find(|q| q.path == p.path)
+            .unwrap()
+            .clone();
+        reg.touch(&old.path);
+        reg.touch(&old.path);
+        let moved = temp_root("merge-moved");
+        fs::rename(&old.path, &moved).unwrap();
+        let new_dir = root.join("newname");
+        fs::create_dir_all(new_dir.join(".freebuff")).unwrap();
+        fs::write(new_dir.join(".freebuff").join("project-id"), "pid-merge\n").unwrap();
+        let mut reg2 = Registry::load_from(root.clone());
+        let old_missing = reg2
+            .projects
+            .iter()
+            .find(|q| q.name == "oldname")
+            .unwrap()
+            .clone();
+        assert!(old_missing.missing);
+        assert_eq!(old_missing.project_id, "pid-merge");
+        let new_entry = reg2
+            .projects
+            .iter()
+            .find(|q| q.name == "newname")
+            .unwrap()
+            .clone();
+        assert!(!new_entry.missing);
+        assert_eq!(new_entry.project_id, "pid-merge");
+        let merged = reg2.update_project_path(&old_missing.path, &new_entry.path).unwrap();
+        assert_eq!(merged.path, new_entry.path);
+        assert_eq!(merged.name, "newname");
+        assert_eq!(merged.visits, 2);
+        assert_eq!(reg2.projects.len(), 1);
+        let reloaded = Registry::load_from(root.clone());
+        assert_eq!(reloaded.projects.len(), 1);
+        assert_eq!(reloaded.projects[0].visits, 2);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&moved);
     }
 }

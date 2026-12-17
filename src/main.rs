@@ -10,8 +10,10 @@ use gpui::*;
 use gpui_platform::application;
 use projects::{
     buffdeck_bin, buffdeck_helper, buffdeck_line_for, buffdeck_sessions,
-    buffdeck_supports_open_folder, ensure_structure, freebuff_lock, freebuff_projects,
-    freebuff_state_path, make_first_commit, BuffdeckSession, FreebuffProject, Registry,
+    buffdeck_supports_open_folder, ensure_structure, fbx_line_for, fbx_projects,
+    fbx_registry_path, freebuff_lock, freebuff_projects, freebuff_state_path,
+    make_first_commit, moved_path_for, BuffdeckSession, FbxProject, FreebuffProject,
+    Registry,
 };
 use stats::{
     empty_project_stats, fun_line, human_bytes, human_count, lang_color, measure_dirs_many,
@@ -920,6 +922,10 @@ struct ProjMapApp {
     deck_sessions: Vec<BuffdeckSession>,
     /// Read-only `.freebuff/project-id` per project folder.
     ids: HashMap<String, String>,
+    /// Read-only Bufferx project rows (registry.json + live-copy records).
+    fbx: Vec<FbxProject>,
+    /// Missing map path -> folder that now has the same project id.
+    moved_links: HashMap<String, String>,
     celebrate: Option<String>,
     create_error: Option<String>,
     add_error: Option<String>,
@@ -939,17 +945,10 @@ impl ProjMapApp {
         let stats = project_stats_many(&paths);
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
-        let ids: HashMap<String, String> = registry
-            .projects
-            .iter()
-            .filter_map(|p| {
-                freebuff_lock(Path::new(&p.path)).map(|id| (p.path.clone(), id))
-            })
-            .collect();
         let deck_sessions = buffdeck_bin()
             .map(|b| buffdeck_sessions(&b))
             .unwrap_or_default();
-        Self {
+        let mut app = Self {
             registry,
             selected: None,
             view: ViewKind::All,
@@ -969,7 +968,9 @@ impl ProjMapApp {
             desk_sizes: HashMap::new(),
             buffdeck_open: buffdeck_supports_open_folder(),
             deck_sessions,
-            ids,
+            ids: HashMap::new(),
+            fbx: fbx_projects(&fbx_registry_path()),
+            moved_links: HashMap::new(),
             celebrate: None,
             create_error: None,
             add_error: None,
@@ -978,7 +979,45 @@ impl ProjMapApp {
             focus_handle,
             status: String::new(),
             status_bad: false,
+        };
+        app.rebuild_links();
+        app
+    }
+
+    /// Rebuild the read-only project-id maps and moved-folder hints.
+    fn rebuild_links(&mut self) {
+        self.ids = self
+            .registry
+            .projects
+            .iter()
+            .filter(|p| !p.missing)
+            .filter_map(|p| {
+                freebuff_lock(Path::new(&p.path)).map(|id| (p.path.clone(), id))
+            })
+            .collect();
+        let mut candidates: Vec<(String, String)> = self
+            .registry
+            .projects
+            .iter()
+            .filter(|p| !p.missing && !p.project_id.is_empty())
+            .map(|p| (p.path.clone(), p.project_id.clone()))
+            .collect();
+        for d in self.desk.iter().filter(|d| d.location == "local") {
+            if let Some(id) = freebuff_lock(Path::new(&d.path)) {
+                if !candidates.iter().any(|(path, _)| path == &d.path) {
+                    candidates.push((d.path.clone(), id));
+                }
+            }
         }
+        self.moved_links = self
+            .registry
+            .projects
+            .iter()
+            .filter(|p| p.missing)
+            .filter_map(|p| {
+                moved_path_for(p, &candidates).map(|new_path| (p.path.clone(), new_path))
+            })
+            .collect();
     }
 
     fn set_status(&mut self, msg: String, bad: bool, cx: &mut Context<Self>) {
@@ -1554,14 +1593,8 @@ impl ProjMapApp {
         self.deck_sessions = buffdeck_bin()
             .map(|b| buffdeck_sessions(&b))
             .unwrap_or_default();
-        self.ids = self
-            .registry
-            .projects
-            .iter()
-            .filter_map(|p| {
-                freebuff_lock(Path::new(&p.path)).map(|id| (p.path.clone(), id))
-            })
-            .collect();
+        self.fbx = fbx_projects(&fbx_registry_path());
+        self.rebuild_links();
         self.recompute_stats();
         if let Some(sel) = &self.selected {
             if !self.registry.projects.iter().any(|p| &p.path == sel) {
@@ -1626,6 +1659,28 @@ impl ProjMapApp {
             );
         } else {
             self.set_status(format!("{name} is not in the map."), true, cx);
+        }
+    }
+
+    fn apply_moved_path(&mut self, old_path: String, new_path: String, cx: &mut Context<Self>) {
+        match self.registry.update_project_path(&old_path, &new_path) {
+            Ok(p) => {
+                self.stats.remove(&old_path);
+                self.tiled = None;
+                self.selected = Some(p.path.clone());
+                self.refresh_stats(&p.path);
+                self.rebuild_links();
+                self.set_status(
+                    format!(
+                        "Updated {} to {}. The folder stayed where it is.",
+                        p.name,
+                        short_path(&p.path)
+                    ),
+                    false,
+                    cx,
+                );
+            }
+            Err(e) => self.set_status(e, true, cx),
         }
     }
 
@@ -2370,6 +2425,7 @@ impl Render for ProjMapApp {
                     .get(&path_str)
                     .cloned()
                     .unwrap_or_else(Self::empty_stats);
+                let moved_to = self.moved_links.get(&path_str).cloned();
 
                 let tiled_p = self
                     .tiled
@@ -2504,6 +2560,20 @@ impl Render for ProjMapApp {
                             .font_family(MONO_FONT)
                             .text_xs()
                             .text_color(rgb(ACCENT))
+                            .child(line),
+                    );
+                    has_meta = true;
+                }
+                if let Some(line) = fbx_line_for(
+                    &self.fbx,
+                    self.ids.get(&path_str).map(String::as_str),
+                    &path_str,
+                ) {
+                    meta_row = meta_row.child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_xs()
+                            .text_color(rgb(PURPLE))
                             .child(line),
                     );
                     has_meta = true;
@@ -3056,18 +3126,38 @@ impl Render for ProjMapApp {
                         .child(header),
                 );
                 if p.missing {
-                    detail = detail.child(
-                        card()
-                            .flex_none()
-                            .border_color(rgb(RED))
-                            .child(label_dot(RED, "FOLDER MISSING"))
+                    let mut missing_card = card()
+                        .flex_none()
+                        .border_color(rgb(RED))
+                        .child(label_dot(RED, "FOLDER MISSING"))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(TEXT))
+                                .child("This folder is not on disk right now. The map keeps its entry. Bring the folder back and press Ctrl+R, or use Remove from map above."),
+                        );
+                    if let Some(np) = moved_to.clone() {
+                        let p_old = path_str.clone();
+                        missing_card = missing_card
                             .child(
                                 div()
-                                    .text_sm()
-                                    .text_color(rgb(TEXT))
-                                    .child("This folder is not on disk right now. The map keeps its entry. Bring the folder back and press Ctrl+R, or use Remove from map above."),
-                            ),
-                    );
+                                    .font_family(MONO_FONT)
+                                    .text_xs()
+                                    .text_color(rgb(DIM))
+                                    .child(format!(
+                                        "Same project id found at {}. Update the path? Nothing on disk moves.",
+                                        short_path(&np)
+                                    )),
+                            )
+                            .child(
+                                action_primary("missing-update-path", "Update path").on_click(
+                                    cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                        this.apply_moved_path(p_old.clone(), np.clone(), cx)
+                                    }),
+                                ),
+                            );
+                    }
+                    detail = detail.child(missing_card);
                 }
                 detail = detail
                     .child(tiles.flex_none())
