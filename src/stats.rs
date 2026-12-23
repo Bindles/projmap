@@ -2,7 +2,7 @@
 //! activity, recent commits, TODO progress and a health score.
 
 use crate::projects::{checks, git_info, Checks};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -63,6 +63,20 @@ pub struct ProjectStats {
     pub dirty: bool,
     pub activity: Vec<DayBar>,
     pub recent_commits: u64,
+    /// Cached: commits in the last 7 and 30 days.
+    pub commits_7d: u64,
+    pub commits_30d: u64,
+    /// Cached: active days in the last 7 and 30 days.
+    pub active_days_7d: u64,
+    pub active_days_30d: u64,
+    /// Cached: unique day numbers (unix days) with commits in the last 30 days.
+    pub active_day_nums: Vec<u64>,
+    /// Cached: newest commit timestamp (0 when none).
+    pub last_commit_ts: u64,
+    /// Cached: upstream branch state.
+    pub has_upstream: bool,
+    pub ahead: u64,
+    pub behind: u64,
     pub todo_done: u64,
     pub todo_open: u64,
     pub health: u32,
@@ -100,6 +114,15 @@ pub fn empty_project_stats() -> ProjectStats {
         dirty: false,
         activity: vec![],
         recent_commits: 0,
+        commits_7d: 0,
+        commits_30d: 0,
+        active_days_7d: 0,
+        active_days_30d: 0,
+        active_day_nums: vec![],
+        last_commit_ts: 0,
+        has_upstream: false,
+        ahead: 0,
+        behind: 0,
         todo_done: 0,
         todo_open: 0,
         health: 0,
@@ -122,6 +145,70 @@ pub fn empty_project_stats() -> ProjectStats {
             git: false,
         },
     }
+}
+
+/// How much work happened across all projects in the last 7 and 30 days.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkSummary {
+    pub commits_7d: u64,
+    pub commits_30d: u64,
+    pub active_days_7d: u64,
+    pub active_days_30d: u64,
+    pub projects_7d: u64,
+    pub projects_30d: u64,
+}
+
+pub fn work_summary(stats: &[&ProjectStats], now: u64) -> WorkSummary {
+    let today = now / DAY;
+    let mut days_7: HashSet<u64> = HashSet::new();
+    let mut days_30: HashSet<u64> = HashSet::new();
+    let mut out = WorkSummary::default();
+    for s in stats {
+        out.commits_7d += s.commits_7d;
+        out.commits_30d += s.commits_30d;
+        if s.commits_7d > 0 {
+            out.projects_7d += 1;
+        }
+        if s.commits_30d > 0 {
+            out.projects_30d += 1;
+        }
+        for d in &s.active_day_nums {
+            if *d <= today && today - *d < 30 {
+                days_30.insert(*d);
+                if today - *d < 7 {
+                    days_7.insert(*d);
+                }
+            }
+        }
+    }
+    out.active_days_7d = days_7.len() as u64;
+    out.active_days_30d = days_30.len() as u64;
+    out
+}
+
+/// Sort score for "Most worked on": recent commits, active days and visits.
+pub fn most_worked_score(s: &ProjectStats, visits: u64, last_opened_unix: u64, now: u64) -> f64 {
+    let activity =
+        s.commits_30d as f64 * 2.0 + s.commits_7d as f64 * 3.0 + s.active_days_30d as f64 * 2.0;
+    let visit_score = visits as f64 * 2.0;
+    let recency = if last_opened_unix == 0 || last_opened_unix > now {
+        0.0
+    } else if now - last_opened_unix < DAY {
+        3.0
+    } else if now - last_opened_unix < 7 * DAY {
+        1.5
+    } else {
+        0.0
+    };
+    activity + visit_score + recency
+}
+
+/// True when a repo has commits but none in the last 30 days.
+pub fn is_stale(s: &ProjectStats, now: u64) -> bool {
+    s.is_repo
+        && s.commits > 0
+        && s.last_commit_ts > 0
+        && now.saturating_sub(s.last_commit_ts) > 30 * DAY
 }
 
 impl ProjectStats {
@@ -514,6 +601,9 @@ pub fn project_stats(path: &Path) -> ProjectStats {
     let mut commits = 0u64;
     let mut dirty = false;
     let mut born_ts = 0u64;
+    let mut has_upstream = false;
+    let mut ahead = 0u64;
+    let mut behind = 0u64;
     let mut stamps: Vec<u64> = Vec::new();
     let mut recent_log: Vec<CommitInfo> = Vec::new();
     if is_repo {
@@ -552,6 +642,15 @@ pub fn project_stats(path: &Path) -> ProjectStats {
             commits = total_lines;
             born_ts = stamps.last().copied().unwrap_or(0);
         }
+        if let Some(out) = git_count(
+            path,
+            &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+        ) {
+            let mut parts = out.split_whitespace();
+            ahead = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            behind = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            has_upstream = true;
+        }
     }
 
     let now = now_secs();
@@ -568,6 +667,8 @@ pub fn project_stats(path: &Path) -> ProjectStats {
         });
     }
     let mut recent_commits = 0u64;
+    let mut commits_7d = 0u64;
+    let mut commits_30d = 0u64;
     for ts in &stamps {
         let day = (*ts / DAY) as i64;
         let days_ago = today - day;
@@ -576,7 +677,24 @@ pub fn project_stats(path: &Path) -> ProjectStats {
             activity[idx].count += 1;
             recent_commits += 1;
         }
+        if (0..7).contains(&days_ago) {
+            commits_7d += 1;
+        }
+        if (0..30).contains(&days_ago) {
+            commits_30d += 1;
+        }
     }
+    let today_u = today as u64;
+    let mut active_day_nums: Vec<u64> = stamps
+        .iter()
+        .map(|ts| ts / DAY)
+        .filter(|d| *d <= today_u && today_u - *d < 30)
+        .collect();
+    active_day_nums.sort_unstable();
+    active_day_nums.dedup();
+    let active_days_7d = active_day_nums.iter().filter(|d| today_u - **d < 7).count() as u64;
+    let active_days_30d = active_day_nums.len() as u64;
+    let last_commit_ts = stamps.iter().copied().max().unwrap_or(0);
 
     let todo_text = fs::read_to_string(path.join("TODO.md")).unwrap_or_default();
     let (todo_done, todo_open) = parse_todo(&todo_text);
@@ -604,6 +722,15 @@ pub fn project_stats(path: &Path) -> ProjectStats {
         dirty,
         activity,
         recent_commits,
+        commits_7d,
+        commits_30d,
+        active_days_7d,
+        active_days_30d,
+        active_day_nums,
+        last_commit_ts,
+        has_upstream,
+        ahead,
+        behind,
         todo_done,
         todo_open,
         health,
@@ -861,6 +988,59 @@ mod tests {
         let sum_partial: u32 = partial.iter().map(|(_, points, _)| *points).sum();
         assert_eq!(sum_partial, 10);
         assert_eq!(health_score(&empty, false, 1, 0, 1, 1, 0), 10);
+    }
+
+    #[test]
+    fn work_summary_and_sort_score_use_recent_activity_and_visits() {
+        let now = 100 * DAY + 3600;
+        let mut a = empty_project_stats();
+        a.commits_7d = 2;
+        a.commits_30d = 4;
+        a.active_days_30d = 3;
+        a.active_day_nums = vec![98, 99, 100];
+        let mut b = empty_project_stats();
+        b.commits_7d = 1;
+        b.commits_30d = 2;
+        b.active_days_30d = 2;
+        b.active_day_nums = vec![95, 99];
+        let mut old = empty_project_stats();
+        old.commits_7d = 0;
+        old.commits_30d = 1;
+        old.active_days_30d = 1;
+        old.active_day_nums = vec![80];
+        let list = [&a, &b, &old];
+        let w = work_summary(&list, now);
+        assert_eq!(w.commits_7d, 3);
+        assert_eq!(w.commits_30d, 7);
+        assert_eq!(w.projects_7d, 2);
+        assert_eq!(w.projects_30d, 3);
+        assert_eq!(w.active_days_7d, 4);
+        assert_eq!(w.active_days_30d, 5);
+        let score_a = most_worked_score(&a, 1, now - 60, now);
+        let score_b = most_worked_score(&b, 1, now - 60, now);
+        let score_idle = most_worked_score(&empty_project_stats(), 0, 0, now);
+        assert!(score_a > score_b);
+        assert!(score_b > score_idle);
+        assert_eq!(
+            most_worked_score(&a, 0, 0, now),
+            4.0 * 2.0 + 2.0 * 3.0 + 3.0 * 2.0
+        );
+    }
+
+    #[test]
+    fn stale_projects_have_no_commits_in_30_days() {
+        let now = 100 * DAY;
+        let mut s = empty_project_stats();
+        s.is_repo = true;
+        s.commits = 3;
+        s.last_commit_ts = now - 10 * DAY;
+        assert!(!is_stale(&s, now));
+        s.last_commit_ts = now - 31 * DAY;
+        assert!(is_stale(&s, now));
+        s.commits = 0;
+        assert!(!is_stale(&s, now));
+        s.is_repo = false;
+        assert!(!is_stale(&s, now));
     }
 
     #[test]

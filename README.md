@@ -19,17 +19,30 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
 
 ## What it does
 
-- **Cards, not a tree.** The home view shows each project as a card:
-  health ring, a plain status ("Active this week", "Uncommitted changes",
-  "No git repo", "Needs setup", "Resting"), the next step, a small 14-day
-  activity chart, and a few key numbers.
+- **Cards, not a tree.** The home view shows each project as a card with
+  the **name first and biggest**, a health ring, a plain status ("Active
+  this week", "Uncommitted changes", "No git repo", "Needs setup",
+  "Resting"), the next step, a branch line (branch with ahead/behind and
+  uncommitted changes), a stale warning when the repo has no commits in the
+  last 30 days, a small 14-day activity chart, and key numbers. Each card
+  also shows the real signal we have for it: visits, live Freebuff chats and
+  commits in the last 7 days.
+- **Most worked on and recent work**: the sort pills are Name, Health,
+  Recent and **Most worked on** (weighted recent commits, active days and
+  visits). The home header shows how much work happened in the last 7 and 30
+  days: commits, active days and projects touched.
+- **Token use**: Freebuff Desktop does not store token or cost totals per
+  project on this PC (checked `state.json`, `local-projects/` and the project
+  chat databases), so ProjMap says that plainly and shows visits, live chats
+  and recent activity instead. It never invents token or cost numbers.
 - **Detail view**: press `Enter` on the highlighted card, click a card, or
   click **Details** to open the full picture for a project in plain words:
   full path, remote and GitHub link, branch, ahead/behind, uncommitted
   changes, last commit and date, recent commits, setup files present or
-  missing, TODO progress, health score details, file, line and language
-  counts, full folder size, and Freebuff Desktop status when the project is
-  a Freebuff Desktop local project. **← Back to cards** or `Esc` returns to
+  missing, TODO progress, recent 7/30-day work, health score details, file,
+  line and language counts, full folder size, Freebuff Desktop status when
+  the project is a Freebuff Desktop local project, and the token-use note
+  with the real signal (visits, live chats, recent activity). **← Back to cards** or `Esc` returns to
   the cards. Use the arrow keys to move the highlight between cards.
 - **Pin up to 4 apps**: click `☆ Pin` on any card (or in a project page or
   tile pane) to pin it and `★ Unpin` to remove it. Pinned apps appear at the
@@ -41,7 +54,8 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   progress, uncommitted changes, setup checks, health, live Freebuff chat
   titles and status from the Freebuff HUD snapshot, and BuffDeck session
   status. Live state refreshes every 5 s; pin flags are saved in the map
-  file. Pinned apps also come first in quick jump.
+  file. Pinned projects show first in the card grid with a ★ mark and in
+  quick jump.
 - **Live Freebuff sessions**: ProjMap reads the Freebuff HUD snapshot
   (`$XDG_STATE_HOME/freebuff-hud/status.json`, else
   `~/.local/state/freebuff-hud/status.json`) every 5 s. When a Freebuff CLI
@@ -261,3 +275,6 @@ MIT. See [LICENSE](LICENSE).
   with Ctrl+O if it is not listed).
 - Freebuff Desktop cloud projects are listed nowhere in the map on
   purpose: their code is not on this machine.
+- Token and cost totals: Freebuff Desktop on this PC has no token or cost
+  fields in `state.json`, `local-projects/` or the chat database files, so
+  ProjMap shows visits, live chats and recent activity instead.

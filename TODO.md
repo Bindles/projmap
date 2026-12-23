@@ -33,5 +33,6 @@
 - [x] Optional: read Bufferx registry + live-copy records read-only (`registry.json`, `live-copy/*.json`) and show `home PC` / `policy` / `live copy` on the project page (match by project-id or path).
 - [x] BuffDeck agent: add `buffdeck-msg open-folder <folder>` to the helper (done Dec 21; supersedes the Dec 17 note above; ProjMap needs BuffDeck running and keeps the foot fallback).
 - [x] Home card search matches the full project path too, like quick jump (fuzzy name or path).
+- [x] At-a-glance cards: bigger name first, **Most worked on** sort (recent commits, active days, visits), pinned cards first with a ★ mark, branch/ahead-behind/uncommitted state, stale warning, 7/30-day recent work summary, and a plain token-use note (Freebuff Desktop stores no token/cost data here; show visits, live chats and 7d commits instead).
 - [x] Detail view: `Enter` on the highlighted card or a **Details** button opens the full picture (path, remote/GitHub, branch, ahead/behind, uncommitted changes, last commit and date, setup files, TODO, health breakdown, file/language counts, disk size, Freebuff Desktop status); `Esc` or the back link returns to the cards.
 - [x] Visual check in private headless sway at 1240x1000: Bufferx line on the demo page; **Update path** on a missing ghost project (opened moved-ghost, merged visits).

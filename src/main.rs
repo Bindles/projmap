@@ -17,9 +17,9 @@ use projects::{
     MAX_PINNED,
 };
 use stats::{
-    dir_size, empty_project_stats, fun_line, health_breakdown, human_bytes, human_count,
-    lang_color, measure_dirs_many, now_secs, project_stats, project_stats_many, rank_color,
-    relative_time, LangSlice, ProjectStats,
+    dir_size, empty_project_stats, fun_line, health_breakdown, human_bytes, human_count, is_stale,
+    lang_color, measure_dirs_many, most_worked_score, now_secs, project_stats, project_stats_many,
+    rank_color, relative_time, work_summary, LangSlice, ProjectStats,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -52,6 +52,7 @@ enum SortMode {
     Name,
     Health,
     Recent,
+    MostWorked,
 }
 
 impl SortMode {
@@ -60,6 +61,7 @@ impl SortMode {
             SortMode::Name => "Name",
             SortMode::Health => "Health",
             SortMode::Recent => "Recent",
+            SortMode::MostWorked => "Most worked on",
         }
     }
 }
@@ -186,6 +188,34 @@ fn ahead_behind_text(has_upstream: bool, ahead: u64, behind: u64) -> String {
         ));
     }
     parts.join(" · ")
+}
+
+/// Short git state line for a home card: branch, ahead/behind, changes.
+fn card_git_state(s: &ProjectStats) -> String {
+    if !s.is_repo {
+        return "No git repo yet".into();
+    }
+    if s.commits == 0 {
+        return "No commits yet".into();
+    }
+    let mut bits: Vec<String> = Vec::new();
+    bits.push(if s.branch.is_empty() {
+        "detached".into()
+    } else {
+        s.branch.clone()
+    });
+    if s.has_upstream {
+        if s.ahead > 0 {
+            bits.push(format!("{} ahead", s.ahead));
+        }
+        if s.behind > 0 {
+            bits.push(format!("{} behind", s.behind));
+        }
+    }
+    if s.dirty {
+        bits.push("uncommitted changes".into());
+    }
+    bits.join(" · ")
 }
 
 /// One plain-words row in the project detail card.
@@ -1741,17 +1771,37 @@ impl ProjMapApp {
             .collect();
         let now = now_secs();
         match self.sort {
-            SortMode::Name => list.sort_by(|a, b| a.1.cmp(&b.1)),
+            SortMode::Name => list.sort_by(|a, b| b.0.pinned.cmp(&a.0.pinned).then(a.1.cmp(&b.1))),
             SortMode::Health => list.sort_by(|a, b| {
                 let ha = self.stats.get(&a.0.path).map(|s| s.health).unwrap_or(0);
                 let hb = self.stats.get(&b.0.path).map(|s| s.health).unwrap_or(0);
-                hb.cmp(&ha).then(a.1.cmp(&b.1))
+                b.0.pinned
+                    .cmp(&a.0.pinned)
+                    .then(hb.cmp(&ha))
+                    .then(a.1.cmp(&b.1))
             }),
             SortMode::Recent => list.sort_by(|a, b| {
                 let sa = frecent_score(&a.0, now);
                 let sb = frecent_score(&b.0, now);
-                sb.partial_cmp(&sa)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                b.0.pinned
+                    .cmp(&a.0.pinned)
+                    .then(sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal))
+                    .then(a.1.cmp(&b.1))
+            }),
+            SortMode::MostWorked => list.sort_by(|a, b| {
+                let sa = self
+                    .stats
+                    .get(&a.0.path)
+                    .map(|s| most_worked_score(s, a.0.visits, a.0.last_opened_unix, now))
+                    .unwrap_or(0.0);
+                let sb = self
+                    .stats
+                    .get(&b.0.path)
+                    .map(|s| most_worked_score(s, b.0.visits, b.0.last_opened_unix, now))
+                    .unwrap_or(0.0);
+                b.0.pinned
+                    .cmp(&a.0.pinned)
+                    .then(sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal))
                     .then(a.1.cmp(&b.1))
             }),
         }
@@ -3998,6 +4048,27 @@ impl Render for ProjMapApp {
                         ),
                         None => human_bytes(s.bytes),
                     };
+                    let live_hud = hud_sessions_for(&self.hud, &path_str);
+                    let recent_work_line = format!(
+                        "{} and {} in the last 7 days · {} and {} in the last 30 days",
+                        count_word(s.commits_7d, "commit"),
+                        count_word(s.active_days_7d, "active day"),
+                        count_word(s.commits_30d, "commit"),
+                        count_word(s.active_days_30d, "active day"),
+                    );
+                    let signal_line = format!(
+                        "{} visit{} · opened {} · {} live Freebuff chat{} · {} in 7d",
+                        p.visits,
+                        if p.visits == 1 { "" } else { "s" },
+                        if p.last_opened_unix > 0 {
+                            relative_time(p.last_opened_unix)
+                        } else {
+                            "never".to_string()
+                        },
+                        live_hud.len(),
+                        if live_hud.len() == 1 { "" } else { "s" },
+                        count_word(s.commits_7d, "commit")
+                    );
                     let gh_row = if s.github.is_empty() {
                         detail_row("GitHub link", "No GitHub or web link yet".into(), DIM)
                     } else {
@@ -4057,6 +4128,7 @@ impl Render for ProjMapApp {
                         .child(detail_row("Last commit", last_commit_line, TEXT))
                         .child(detail_row("Setup files", setup_line, TEXT))
                         .child(detail_row("TODO progress", todo_line, TEXT))
+                        .child(detail_row("Recent work", recent_work_line, TEXT))
                         .child(detail_row(
                             "Health score",
                             format!("{} / 100 · see the breakdown below", s.health),
@@ -4064,7 +4136,13 @@ impl Render for ProjMapApp {
                         ))
                         .child(detail_row("Files and lines", files_line, TEXT))
                         .child(detail_row("Languages", lang_line, TEXT))
-                        .child(detail_row("Disk size", disk_line, TEXT));
+                        .child(detail_row("Disk size", disk_line, TEXT))
+                        .child(detail_row(
+                            "Token use",
+                            "Not stored by Freebuff Desktop on this PC. Showing visits, live chats and recent activity instead.".to_string(),
+                            DIM,
+                        ))
+                        .child(detail_row("Real signal", signal_line, PURPLE));
                     if let Some(status) = freebuff_desktop_status(&self.desk, &path_str) {
                         details_card =
                             details_card.child(detail_row("Freebuff Desktop", status, PURPLE));
@@ -4143,7 +4221,6 @@ impl Render for ProjMapApp {
                         );
                     }
 
-                    let live_hud = hud_sessions_for(&self.hud, &path_str);
                     if !live_hud.is_empty() {
                         let groups = group_hud_sessions(&live_hud);
                         let mut rows = div().flex().flex_col().gap_2().w_full();
@@ -4239,6 +4316,8 @@ impl Render for ProjMapApp {
             let total_lines: u64 = all_stats.iter().map(|s| s.lines).sum();
             let total_commits: u64 = all_stats.iter().map(|s| s.commits).sum();
             let total_bytes: u64 = all_stats.iter().map(|s| s.bytes).sum();
+            let now = now_secs();
+            let work = work_summary(&all_stats, now);
             let avg_color = rank_color(avg_health);
             let avg_parts = vec![
                 (avg_color, avg_health as f32 / 100.0),
@@ -4278,6 +4357,27 @@ impl Render for ProjMapApp {
                                     count_word(total_commits, "commit"),
                                     human_bytes(total_bytes)
                                 )),
+                        )
+                        .child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_xs()
+                                .text_color(rgb(ACCENT))
+                                .child(format!(
+                                    "Last 7 days: {} · {} · {} · Last 30 days: {} · {} · {}",
+                                    count_word(work.commits_7d, "commit"),
+                                    count_word(work.active_days_7d, "active day"),
+                                    count_word(work.projects_7d, "project touched"),
+                                    count_word(work.commits_30d, "commit"),
+                                    count_word(work.active_days_30d, "active day"),
+                                    count_word(work.projects_30d, "project touched"),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(DIM))
+                                .child("Token use: Freebuff Desktop does not store token or cost totals on this PC. Showing visits, chats and recent activity instead."),
                         ),
                 )
                 .child(
@@ -4315,6 +4415,7 @@ impl Render for ProjMapApp {
                 ("sort-name", SortMode::Name),
                 ("sort-health", SortMode::Health),
                 ("sort-recent", SortMode::Recent),
+                ("sort-worked", SortMode::MostWorked),
             ] {
                 let active = self.sort == mode;
                 sort_row = sort_row.child(
@@ -4437,6 +4538,16 @@ impl Render for ProjMapApp {
                         hud_status_label(h)
                     )
                 });
+                let git_state = card_git_state(&st);
+                let stale = !p.missing && is_stale(&st, now);
+                let signal_line = format!(
+                    "{} visit{} · {} live chat{} · {} in 7d",
+                    p.visits,
+                    if p.visits == 1 { "" } else { "s" },
+                    live_here.len(),
+                    if live_here.len() == 1 { "" } else { "s" },
+                    count_word(st.commits_7d, "commit")
+                );
                 grid = grid.child(
                     div()
                         .id(("card", idx))
@@ -4470,11 +4581,28 @@ impl Render for ProjMapApp {
                                         .gap_1()
                                         .child(
                                             div()
-                                                .text_lg()
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(rgb(TEXT))
-                                                .truncate()
-                                                .child(name.clone()),
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_1()
+                                                .min_w_0()
+                                                .when(is_pinned, |this| {
+                                                    this.child(
+                                                        div()
+                                                            .text_lg()
+                                                            .text_color(rgb(YELLOW))
+                                                            .flex_none()
+                                                            .child("★"),
+                                                    )
+                                                })
+                                                .child(
+                                                    div()
+                                                        .text_xl()
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(rgb(TEXT))
+                                                        .truncate()
+                                                        .child(name.clone()),
+                                                ),
                                         )
                                         .child(
                                             div()
@@ -4534,6 +4662,27 @@ impl Render for ProjMapApp {
                                 .truncate()
                                 .child(next_step),
                         )
+                        .child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_xs()
+                                .text_color(rgb(ACCENT))
+                                .truncate()
+                                .child(git_state),
+                        )
+                        .when(stale, |this| {
+                            this.child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_xs()
+                                    .text_color(rgb(ORANGE))
+                                    .truncate()
+                                    .child(format!(
+                                        "Stale · last commit {}",
+                                        relative_time(st.last_commit_ts)
+                                    )),
+                            )
+                        })
                         .when(live_note.is_some(), |this| {
                             this.child(
                                 div()
@@ -4560,6 +4709,13 @@ impl Render for ProjMapApp {
                                     ),
                             )
                         })
+                        .child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_xs()
+                                .text_color(rgb(PURPLE))
+                                .child(signal_line),
+                        )
                         .child(mini_activity(&st, 26.))
                         .child(
                             div()
@@ -5079,7 +5235,8 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{ahead_behind_text, card_matches_search};
+    use super::{ahead_behind_text, card_git_state, card_matches_search};
+    use crate::stats::empty_project_stats;
 
     #[test]
     fn card_search_matches_name_and_path() {
@@ -5091,6 +5248,30 @@ mod tests {
         assert!(card_matches_search(&q("acme"), name, path));
         assert!(card_matches_search(&q("clients"), name, path));
         assert!(!card_matches_search(&q("zzz"), name, path));
+    }
+
+    #[test]
+    fn card_git_state_shows_branch_ahead_behind_and_changes() {
+        let mut s = empty_project_stats();
+        assert_eq!(card_git_state(&s), "No git repo yet");
+        s.is_repo = true;
+        assert_eq!(card_git_state(&s), "No commits yet");
+        s.commits = 3;
+        s.branch = "main".into();
+        assert_eq!(card_git_state(&s), "main");
+        s.has_upstream = true;
+        s.ahead = 2;
+        s.behind = 1;
+        s.dirty = true;
+        assert_eq!(
+            card_git_state(&s),
+            "main · 2 ahead · 1 behind · uncommitted changes"
+        );
+        s.branch.clear();
+        s.ahead = 0;
+        s.behind = 0;
+        s.dirty = false;
+        assert_eq!(card_git_state(&s), "detached");
     }
 
     #[test]

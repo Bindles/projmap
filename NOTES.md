@@ -8,7 +8,7 @@ Detailed handoff for the next dev session. Read this before you change code.
 - Website: https://bindles.github.io/projmap/ (GitHub Pages from `docs/`).
 - Release: v1.0.0 with a Linux x86_64 tarball (v0.2.0 was before it).
 - Build: `cargo build --release` is clean (no warnings), clippy clean.
-- Tests: `cargo test --release` -> 38 pass (2 in `main.rs`, 30 in `projects.rs`, 6 in `stats.rs`).
+- Tests: `cargo test --release` -> 41 pass (3 in `main.rs`, 30 in `projects.rs`, 8 in `stats.rs`).
 - Binary: `~/Projects/projmap/target/release/projmap`.
 - Launcher: `~/.local/share/applications/projmap.desktop`.
 - GUI was checked with `grim` screenshots at 1240x1100 and 1040x860.
@@ -17,6 +17,36 @@ Detailed handoff for the next dev session. Read this before you change code.
 
 ## What changed in the latest rounds
 
+- At-a-glance cards (Dec 23):
+  - Card names are `text_xl` and first in the card header; pinned cards get a
+    yellow ★ next to the name and sort before other cards in every sort.
+  - New sort pill **Most worked on** (`SortMode::MostWorked`) uses
+    `most_worked_score` from recent commits (7d/30d), active days and visits
+    with a small recency bonus.
+  - Home header shows **Last 7 days / Last 30 days**: commits, active days
+    and projects touched via `work_summary` over cached `ProjectStats`.
+  - New cached stats: `commits_7d`, `commits_30d`, `active_days_7d`,
+    `active_days_30d`, `active_day_nums`, `last_commit_ts`, `has_upstream`,
+    `ahead`, `behind`. `is_stale` flags a repo whose last commit is older
+    than 30 days; the card shows a warning.
+  - Card git line (`card_git_state`): branch, ahead/behind, uncommitted
+    changes. Card signal line: visits, live Freebuff chats and 7d commits.
+  - Token use: checked `~/.config/freebuff-desktop/state.json` (42 project
+    records, no token/cost fields), `local-projects/` (only `.freebuff`
+    ids) and all 42 `desktop-v2.db` files (63 threads; no token/cost usage
+    columns, `messages.metrics_json` empty). ProjMap says plainly that
+    Desktop stores no token or cost totals here and shows visits, live chats
+    and recent activity instead. No invented numbers.
+  - Detail view adds **Recent work**, **Token use** and **Real signal** rows.
+  - Tests: `work_summary_and_sort_score_use_recent_activity_and_visits`,
+    `stale_projects_have_no_commits_in_30_days`,
+    `card_git_state_shows_branch_ahead_behind_and_changes`.
+  - Checked on screen on the real Wayland session with a temp root at
+    1100x760 and 1100x1000: header shows the 7/30-day work line and the
+    token-use note; the sort row shows **Most worked on**; the pinned card
+    and first grid card show the bigger name, ★ mark, `master · 1 ahead`
+    branch line, signal line and Details/Pin buttons. Nick's own running
+    ProjMap window was left untouched.
 - Project detail view (Dec 23):
   - Cards can be highlighted with the arrow keys; `Enter` opens the detail
     view for the highlighted card. Every home card has a **Details** button
@@ -265,10 +295,12 @@ Detailed handoff for the next dev session. Read this before you change code.
   added last to the root element. The help panel opens with `?`.
 - Status line: fixed 28 px bar at the bottom of main; shows a hint when
   empty so the page never jumps.
-- Home: compact header (title, summary, totals line, avg health ring),
-  sort pills (Name, Health, Recent; default Recent = frecency), project
-  cards (name, path, health ring, status line, next step, 14-day mini
-  activity, key numbers, Details and Pin buttons). The highlighted card has
+- Home: compact header (title, summary, totals line, 7/30-day work line,
+  token-use note, avg health ring), sort pills (Name, Health, Recent, Most
+  worked on; default Recent = frecency), project cards (big name, path,
+  health ring, status line, next step, branch state, stale warning, live
+  note, signal line, 14-day mini activity, key numbers, Details and Pin
+  buttons). Pinned cards sort first with a ★ mark. The highlighted card has
   an accent border; arrows move it and `Enter` opens the detail view.
   `Ctrl+R` refreshes from disk and reloads the Freebuff Desktop list.
 - "Freebuff Desktop" section below the cards: header with counts
