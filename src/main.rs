@@ -11,15 +11,15 @@ use gpui_platform::application;
 use projects::{
     buffdeck_bin, buffdeck_helper, buffdeck_line_for, buffdeck_sessions,
     buffdeck_supports_open_folder, ensure_structure, fbx_line_for, fbx_projects, fbx_registry_path,
-    freebuff_live_sessions, freebuff_lock, freebuff_projects, freebuff_state_path, group_hud_sessions,
-    hud_sessions_for,
-    make_first_commit, moved_path_for, BuffdeckSession, FbxProject,
-    FreebuffProject, HudSession, Registry, MAX_PINNED,
+    freebuff_desktop_status, freebuff_live_sessions, freebuff_lock, freebuff_projects,
+    freebuff_state_path, git_detail, group_hud_sessions, hud_sessions_for, make_first_commit,
+    moved_path_for, BuffdeckSession, FbxProject, FreebuffProject, GitDetail, HudSession, Registry,
+    MAX_PINNED,
 };
 use stats::{
-    empty_project_stats, fun_line, human_bytes, human_count, lang_color, measure_dirs_many,
-    now_secs, project_stats, project_stats_many, rank_color, relative_time, LangSlice,
-    ProjectStats,
+    dir_size, empty_project_stats, fun_line, health_breakdown, human_bytes, human_count,
+    lang_color, measure_dirs_many, now_secs, project_stats, project_stats_many, rank_color,
+    relative_time, LangSlice, ProjectStats,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -159,9 +159,60 @@ fn fuzzy_match_chars(q: &[char], text_lower: &str) -> bool {
 
 /// Home card search: fuzzy match on the name or the full path.
 fn card_matches_search(q: &[char], name_lower: &str, path_lower: &str) -> bool {
-    q.is_empty()
-        || fuzzy_match_chars(q, name_lower)
-        || fuzzy_match_chars(q, path_lower)
+    q.is_empty() || fuzzy_match_chars(q, name_lower) || fuzzy_match_chars(q, path_lower)
+}
+
+/// Plain words for how far the local branch is from its upstream.
+fn ahead_behind_text(has_upstream: bool, ahead: u64, behind: u64) -> String {
+    if !has_upstream {
+        return "No upstream branch set".into();
+    }
+    if ahead == 0 && behind == 0 {
+        return "Up to date with upstream".into();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if ahead > 0 {
+        parts.push(format!(
+            "{} commit{} ahead",
+            ahead,
+            if ahead == 1 { "" } else { "s" }
+        ));
+    }
+    if behind > 0 {
+        parts.push(format!(
+            "{} commit{} behind",
+            behind,
+            if behind == 1 { "" } else { "s" }
+        ));
+    }
+    parts.join(" · ")
+}
+
+/// One plain-words row in the project detail card.
+fn detail_row(label_text: &'static str, value: String, color: u32) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap_3()
+        .w_full()
+        .child(
+            div()
+                .w(px(150.))
+                .flex_none()
+                .font_family(MONO_FONT)
+                .text_xs()
+                .text_color(rgb(DIM))
+                .child(label_text),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgb(color))
+                .flex_1()
+                .min_w_0()
+                .child(value),
+        )
 }
 
 /// Plain words for a project: (headline, color, next step).
@@ -1245,23 +1296,20 @@ fn pinned_card(
     );
     let live_block = if hud.is_empty() {
         let pp = path_str.clone();
-        div().child(
-            action_plain("pin-start-chat", "Start a chat")
-                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                    this.launch_chat(pp.clone(), cx)
-                })),
-        )
+        div().child(action_plain("pin-start-chat", "Start a chat").on_click(
+            cx.listener(move |this, _: &ClickEvent, _w, cx| this.launch_chat(pp.clone(), cx)),
+        ))
     } else {
         let mut rows = div().flex().flex_col().gap_1().w_full();
         for (i, h) in hud.iter().take(2).enumerate() {
             rows = rows.child(live_session_row(
                 "pin-live",
                 idx * 16 + i,
-                            h.clone(),
-            false,
-            true,
-            1,
-            cx,
+                h.clone(),
+                false,
+                true,
+                1,
+                cx,
             ));
         }
         if hud.len() > 2 {
@@ -1494,6 +1542,12 @@ struct ProjMapApp {
     add_error: Option<String>,
     /// Second project shown beside the selected one (tile view).
     tiled: Option<String>,
+    /// Highlighted card in the card view (keyboard selection).
+    card_idx: usize,
+    /// Cached git detail for the open project (only read when opened).
+    detail_git: Option<(String, GitDetail)>,
+    /// Cached full folder size for the open project: (path, bytes, complete).
+    detail_disk: Option<(String, u64, bool)>,
     /// True when the quick-jump palette is picking the second tile project.
     palette_tile: bool,
     focus_handle: FocusHandle,
@@ -1539,6 +1593,9 @@ impl ProjMapApp {
             create_error: None,
             add_error: None,
             tiled: None,
+            card_idx: 0,
+            detail_git: None,
+            detail_disk: None,
             palette_tile: false,
             focus_handle,
             status: String::new(),
@@ -1830,6 +1887,12 @@ impl ProjMapApp {
         if let Some(p) = &target {
             self.refresh_stats(p);
             self.registry.touch(p);
+            self.detail_git = Some((p.clone(), git_detail(Path::new(p))));
+            let (bytes, complete) = dir_size(Path::new(p), 250_000);
+            self.detail_disk = Some((p.clone(), bytes, complete));
+        } else {
+            self.detail_git = None;
+            self.detail_disk = None;
         }
         self.selected = target;
         self.tiled = None;
@@ -1851,6 +1914,9 @@ impl ProjMapApp {
         self.view = view;
         self.selected = None;
         self.tiled = None;
+        self.card_idx = 0;
+        self.detail_git = None;
+        self.detail_disk = None;
         self.creating = false;
         self.searching = false;
         self.adding = false;
@@ -2172,6 +2238,30 @@ impl ProjMapApp {
             return;
         }
         match key {
+            "enter" | "return" if self.selected.is_none() => {
+                let visible = self.visible_projects();
+                if !visible.is_empty() {
+                    let idx = self.card_idx.min(visible.len() - 1);
+                    let path = visible[idx].path.clone();
+                    self.set_selection(Some(path), cx);
+                }
+            }
+            "left" | "right" | "up" | "down" if self.selected.is_none() => {
+                let len = self.visible_projects().len();
+                if len > 0 {
+                    let cur = self.card_idx.min(len - 1);
+                    let next = match key {
+                        "left" => cur.saturating_sub(1),
+                        "right" => (cur + 1).min(len - 1),
+                        "up" => cur.saturating_sub(3),
+                        _ => (cur + 3).min(len - 1),
+                    };
+                    if next != cur {
+                        self.card_idx = next;
+                        cx.notify();
+                    }
+                }
+            }
             "escape" => {
                 if !self.query.is_empty() {
                     self.query.clear();
@@ -2218,6 +2308,12 @@ impl ProjMapApp {
         if let Some(sel) = &self.selected {
             if !self.registry.projects.iter().any(|p| &p.path == sel) {
                 self.selected = None;
+                self.detail_git = None;
+                self.detail_disk = None;
+            } else {
+                self.detail_git = Some((sel.clone(), git_detail(Path::new(sel))));
+                let (bytes, complete) = dir_size(Path::new(sel), 250_000);
+                self.detail_disk = Some((sel.clone(), bytes, complete));
             }
         }
         if let Some(tiled) = &self.tiled {
@@ -2364,7 +2460,11 @@ impl ProjMapApp {
                         cx,
                     );
                 } else {
-                    self.set_status(format!("{e} (could not launch a replacement chat)"), true, cx);
+                    self.set_status(
+                        format!("{e} (could not launch a replacement chat)"),
+                        true,
+                        cx,
+                    );
                 }
             }
         }
@@ -2975,9 +3075,15 @@ impl Render for ProjMapApp {
                 ("Ctrl+N", "New project"),
                 ("Ctrl+O", "Add existing folder"),
                 ("Ctrl+R", "Reload projects and the Freebuff list"),
-                ("Up / Down", "Move in quick jump"),
-                ("Enter", "Open, create or add"),
-                ("Esc", "Close, clear search or go back"),
+                (
+                    "Up / Down / Left / Right",
+                    "Move in quick jump or between cards",
+                ),
+                (
+                    "Enter",
+                    "Open details for the highlighted card, create or add",
+                ),
+                ("Esc", "Back to cards, close, or clear search"),
                 ("?", "Show this help"),
             ];
             let mut list = div().flex().flex_col().gap_1();
@@ -3074,6 +3180,17 @@ impl Render for ProjMapApp {
                     .cloned()
                     .unwrap_or_else(Self::empty_stats);
                 let moved_to = self.moved_links.get(&path_str).cloned();
+                let detail_git = self
+                    .detail_git
+                    .as_ref()
+                    .filter(|(gp, _)| gp == &path_str)
+                    .map(|(_, g)| g.clone())
+                    .unwrap_or_default();
+                let detail_disk = self
+                    .detail_disk
+                    .as_ref()
+                    .filter(|(dp, _, _)| dp == &path_str)
+                    .map(|(_, bytes, complete)| (*bytes, *complete));
 
                 let tiled_p = self
                     .tiled
@@ -3177,7 +3294,7 @@ impl Render for ProjMapApp {
                             .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                                 this.set_selection(None, cx)
                             }))
-                            .child(format!("← {}", self.view.label())),
+                            .child(format!("← Back to cards · Esc ({})", self.view.label())),
                     );
 
                     // Read-only project id and one BuffDeck session line.
@@ -3773,6 +3890,259 @@ impl Render for ProjMapApp {
                         }
                         detail = detail.child(missing_card);
                     }
+                    // Plain-words details card: the full picture in one place.
+                    let mut present: Vec<&str> = Vec::new();
+                    let mut missing: Vec<&str> = Vec::new();
+                    for (ok, name) in [
+                        (s.setup.readme, "README.md"),
+                        (s.setup.agents, "AGENTS.md"),
+                        (s.setup.todo, "TODO.md"),
+                        (s.setup.git, ".git"),
+                    ] {
+                        if ok {
+                            present.push(name);
+                        } else {
+                            missing.push(name);
+                        }
+                    }
+                    let setup_line = match (present.is_empty(), missing.is_empty()) {
+                        (true, true) => "No setup files yet".to_string(),
+                        (true, false) => format!("Missing: {}", missing.join(", ")),
+                        (false, true) => format!("All present: {}", present.join(", ")),
+                        (false, false) => format!(
+                            "Present: {} · Missing: {}",
+                            present.join(", "),
+                            missing.join(", ")
+                        ),
+                    };
+                    let branch_line = if !s.is_repo {
+                        "No git repo yet".to_string()
+                    } else {
+                        let br = if s.branch.is_empty() {
+                            "Detached HEAD".to_string()
+                        } else {
+                            s.branch.clone()
+                        };
+                        format!(
+                            "{} · {} local branch{}",
+                            br,
+                            s.branches,
+                            if s.branches == 1 { "" } else { "es" }
+                        )
+                    };
+                    let upstream_line = if !s.is_repo {
+                        "No git repo yet".to_string()
+                    } else {
+                        ahead_behind_text(
+                            detail_git.has_upstream,
+                            detail_git.ahead,
+                            detail_git.behind,
+                        )
+                    };
+                    let uncommitted_line = if !s.is_repo {
+                        "No git repo yet".to_string()
+                    } else if detail_git.dirty_files > 0 {
+                        format!(
+                            "{} uncommitted file{} changed",
+                            detail_git.dirty_files,
+                            if detail_git.dirty_files == 1 { "" } else { "s" }
+                        )
+                    } else {
+                        "Clean · no uncommitted changes".to_string()
+                    };
+                    let last_commit_line = if s.last_commit.is_empty() {
+                        "No commits yet".to_string()
+                    } else {
+                        let mut bits = vec![s.last_commit.clone()];
+                        if !detail_git.last_commit_date.is_empty() {
+                            bits.push(detail_git.last_commit_date.clone());
+                        }
+                        if detail_git.last_commit_ts > 0 {
+                            bits.push(relative_time(detail_git.last_commit_ts));
+                        }
+                        bits.join(" · ")
+                    };
+                    let todo_line = if tasks > 0 {
+                        format!("{} of {} done · {} open", s.todo_done, tasks, s.todo_open)
+                    } else {
+                        "No tasks in TODO.md".to_string()
+                    };
+                    let files_line = format!(
+                        "{} file{} · {} folder{} · {} line{}",
+                        human_count(s.files),
+                        if s.files == 1 { "" } else { "s" },
+                        s.dirs,
+                        if s.dirs == 1 { "" } else { "s" },
+                        human_count(s.lines),
+                        if s.lines == 1 { "" } else { "s" }
+                    );
+                    let lang_line = if s.languages.is_empty() {
+                        "No counted languages yet".to_string()
+                    } else {
+                        s.languages
+                            .iter()
+                            .take(6)
+                            .map(|l| format!("{} {}", l.name, count_word(l.lines, "line")))
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    };
+                    let disk_line = match detail_disk {
+                        Some((bytes, complete)) => format!(
+                            "{} full folder{}",
+                            human_bytes(bytes),
+                            if complete {
+                                ""
+                            } else {
+                                " (stopped after 250,000 entries)"
+                            }
+                        ),
+                        None => human_bytes(s.bytes),
+                    };
+                    let gh_row = if s.github.is_empty() {
+                        detail_row("GitHub link", "No GitHub or web link yet".into(), DIM)
+                    } else {
+                        let gh_url = s.github.clone();
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .gap_3()
+                            .w_full()
+                            .child(
+                                div()
+                                    .w(px(150.))
+                                    .flex_none()
+                                    .font_family(MONO_FONT)
+                                    .text_xs()
+                                    .text_color(rgb(DIM))
+                                    .child("GitHub link"),
+                            )
+                            .child(
+                                div()
+                                    .id("detail-gh-link")
+                                    .text_sm()
+                                    .text_color(rgb(ACCENT))
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(rgb(ACCENT_HOVER)))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                        this.open_link(gh_url.clone(), cx)
+                                    }))
+                                    .child(s.github.clone()),
+                            )
+                    };
+                    let mut details_card = card()
+                        .child(label_dot(ACCENT, "DETAILS · FULL PICTURE"))
+                        .child(detail_row("Full path", path_str.clone(), TEXT))
+                        .child(detail_row(
+                            "Remote",
+                            if s.remote.is_empty() {
+                                "No remote yet".to_string()
+                            } else {
+                                s.remote.clone()
+                            },
+                            if s.remote.is_empty() { DIM } else { TEXT },
+                        ))
+                        .child(gh_row)
+                        .child(detail_row("Branch", branch_line, TEXT))
+                        .child(detail_row("Upstream", upstream_line, TEXT))
+                        .child(detail_row(
+                            "Uncommitted",
+                            uncommitted_line,
+                            if detail_git.dirty_files > 0 {
+                                YELLOW
+                            } else {
+                                TEXT
+                            },
+                        ))
+                        .child(detail_row("Last commit", last_commit_line, TEXT))
+                        .child(detail_row("Setup files", setup_line, TEXT))
+                        .child(detail_row("TODO progress", todo_line, TEXT))
+                        .child(detail_row(
+                            "Health score",
+                            format!("{} / 100 · see the breakdown below", s.health),
+                            rank_color(s.health),
+                        ))
+                        .child(detail_row("Files and lines", files_line, TEXT))
+                        .child(detail_row("Languages", lang_line, TEXT))
+                        .child(detail_row("Disk size", disk_line, TEXT));
+                    if let Some(status) = freebuff_desktop_status(&self.desk, &path_str) {
+                        details_card =
+                            details_card.child(detail_row("Freebuff Desktop", status, PURPLE));
+                    }
+
+                    // Health score breakdown: each rule and its points.
+                    let parts = health_breakdown(
+                        &s.setup,
+                        s.has_github,
+                        s.commits,
+                        s.recent_commits,
+                        s.todo_done,
+                        s.todo_open,
+                        s.readme_bytes,
+                    );
+                    let mut health_card = card()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(label_dot(GREEN, "HEALTH SCORE DETAILS"))
+                                .child(
+                                    div()
+                                        .font_family(MONO_FONT)
+                                        .text_xs()
+                                        .text_color(rgb(rank_color(s.health)))
+                                        .child(format!("{} / 100 points", s.health)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(DIM))
+                                .child("How the score adds up. Missing items show 0 points."),
+                        );
+                    for (part_label, points, max) in parts {
+                        let (mark, color) = if points == max {
+                            ("✓", GREEN)
+                        } else if points == 0 {
+                            ("✕", DIM)
+                        } else {
+                            ("•", YELLOW)
+                        };
+                        health_card = health_card.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(14.))
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(rgb(color))
+                                        .child(mark),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(TEXT))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(part_label.to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(MONO_FONT)
+                                        .text_xs()
+                                        .text_color(rgb(color))
+                                        .flex_none()
+                                        .child(format!("{} / {}", points, max)),
+                                ),
+                        );
+                    }
+
                     let live_hud = hud_sessions_for(&self.hud, &path_str);
                     if !live_hud.is_empty() {
                         let groups = group_hud_sessions(&live_hud);
@@ -3820,9 +4190,11 @@ impl Render for ProjMapApp {
                         detail = detail.child(live_card);
                     }
                     detail = detail
+                        .child(details_card.flex_none())
                         .child(tiles.flex_none())
                         .child(charts_row.flex_none())
                         .child(info_row.flex_none())
+                        .child(health_card.flex_none())
                         .child(extra_row.flex_none())
                         .child(fun.flex_none());
                 }
@@ -4028,7 +4400,9 @@ impl Render for ProjMapApp {
                 );
             }
 
+            let card_idx = self.card_idx.min(visible.len().saturating_sub(1));
             for (idx, p) in visible.iter().enumerate() {
+                let highlighted = idx == card_idx;
                 let st = self
                     .stats
                     .get(&p.path)
@@ -4049,6 +4423,7 @@ impl Render for ProjMapApp {
                     (BORDER, 1.0 - st.health as f32 / 100.0),
                 ];
                 let click_path = p.path.clone();
+                let details_path = p.path.clone();
                 let pin_path = p.path.clone();
                 let is_pinned = p.pinned;
                 let name = p.name.clone();
@@ -4071,9 +4446,9 @@ impl Render for ProjMapApp {
                         .w(px(280.))
                         .p_4()
                         .rounded_lg()
-                        .bg(rgb(CARD))
+                        .bg(rgb(if highlighted { CARD_HI } else { CARD }))
                         .border_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(rgb(if highlighted { ACCENT } else { BORDER }))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(CARD_HI)).border_color(rgb(ACCENT)))
                         .shadow_sm()
@@ -4211,22 +4586,60 @@ impl Render for ProjMapApp {
                                 )
                                 .child(
                                     div()
-                                        .id(("card-pin", idx))
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_md()
-                                        .text_xs()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
                                         .flex_none()
-                                        .text_color(rgb(if is_pinned { YELLOW } else { DIM }))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(ACCENT)))
-                                        .on_click(cx.listener(
-                                            move |this, _: &ClickEvent, _w, cx| {
-                                                cx.stop_propagation();
-                                                this.toggle_pin(pin_path.clone(), cx);
-                                            },
-                                        ))
-                                        .child(if is_pinned { "★ Unpin" } else { "☆ Pin" }),
+                                        .child(
+                                            div()
+                                                .id(("card-details", idx))
+                                                .px_2()
+                                                .py_1()
+                                                .rounded_md()
+                                                .text_xs()
+                                                .flex_none()
+                                                .text_color(rgb(ACCENT))
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(rgb(HOVER)))
+                                                .on_click(cx.listener(
+                                                    move |this, _: &ClickEvent, _w, cx| {
+                                                        cx.stop_propagation();
+                                                        this.set_selection(
+                                                            Some(details_path.clone()),
+                                                            cx,
+                                                        );
+                                                    },
+                                                ))
+                                                .child("Details"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(("card-pin", idx))
+                                                .px_2()
+                                                .py_1()
+                                                .rounded_md()
+                                                .text_xs()
+                                                .flex_none()
+                                                .text_color(rgb(if is_pinned {
+                                                    YELLOW
+                                                } else {
+                                                    DIM
+                                                }))
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(ACCENT)))
+                                                .on_click(cx.listener(
+                                                    move |this, _: &ClickEvent, _w, cx| {
+                                                        cx.stop_propagation();
+                                                        this.toggle_pin(pin_path.clone(), cx);
+                                                    },
+                                                ))
+                                                .child(if is_pinned {
+                                                    "★ Unpin"
+                                                } else {
+                                                    "☆ Pin"
+                                                }),
+                                        ),
                                 ),
                         ),
                 );
@@ -4347,12 +4760,11 @@ impl Render for ProjMapApp {
                             .flex_wrap()
                             .child(label_dot(GREEN, "LIVE FREEBUFF"))
                             .child(div().text_xs().text_color(rgb(DIM)).child(note))
-                            .child(
-                                action_plain("panel-all-home", "Panel all")
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                                        this.panel_hud(panel_sessions.clone(), cx)
-                                    })),
-                            ),
+                            .child(action_plain("panel-all-home", "Panel all").on_click(
+                                cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                    this.panel_hud(panel_sessions.clone(), cx)
+                                }),
+                            )),
                     )
                     .child(card().flex_none().border_color(rgb(GREEN)).child(rows));
             }
@@ -4667,7 +5079,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::card_matches_search;
+    use super::{ahead_behind_text, card_matches_search};
 
     #[test]
     fn card_search_matches_name_and_path() {
@@ -4679,5 +5091,17 @@ mod tests {
         assert!(card_matches_search(&q("acme"), name, path));
         assert!(card_matches_search(&q("clients"), name, path));
         assert!(!card_matches_search(&q("zzz"), name, path));
+    }
+
+    #[test]
+    fn ahead_behind_reads_in_plain_words() {
+        assert_eq!(ahead_behind_text(false, 0, 0), "No upstream branch set");
+        assert_eq!(ahead_behind_text(true, 0, 0), "Up to date with upstream");
+        assert_eq!(ahead_behind_text(true, 1, 0), "1 commit ahead");
+        assert_eq!(ahead_behind_text(true, 0, 2), "2 commits behind");
+        assert_eq!(
+            ahead_behind_text(true, 3, 1),
+            "3 commits ahead · 1 commit behind"
+        );
     }
 }

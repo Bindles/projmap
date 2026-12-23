@@ -69,6 +69,8 @@ pub struct Registry {
 pub struct GitInfo {
     pub is_repo: bool,
     pub branch: String,
+    /// Raw origin remote URL, empty when there is no remote.
+    pub remote: String,
     /// GitHub (or other remote) web link, empty when there is no remote.
     pub github: String,
     /// Last commit subject from the git reflog, empty when unknown.
@@ -187,6 +189,7 @@ pub fn git_info(path: &Path) -> GitInfo {
             return GitInfo {
                 is_repo: false,
                 branch: String::new(),
+                remote: String::new(),
                 github: String::new(),
                 last_commit: String::new(),
                 branches: 0,
@@ -227,10 +230,49 @@ pub fn git_info(path: &Path) -> GitInfo {
     GitInfo {
         is_repo: true,
         branch,
+        remote: remote.clone(),
         github: gh_link(&remote),
         last_commit,
         branches: count_branches(&git_dir),
     }
+}
+
+/// Extra git facts for the detail view: upstream distance, uncommitted file
+/// count and last commit date. Read-only and tolerant of missing upstreams.
+#[derive(Clone, Debug, Default)]
+pub struct GitDetail {
+    pub has_upstream: bool,
+    pub ahead: u64,
+    pub behind: u64,
+    pub dirty_files: u64,
+    pub last_commit_ts: u64,
+    pub last_commit_date: String,
+}
+
+pub fn git_detail(path: &Path) -> GitDetail {
+    let mut detail = GitDetail::default();
+    if git_dir(path).is_none() {
+        return detail;
+    }
+    detail.dirty_files = run_git(path, &["status", "--porcelain"])
+        .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count() as u64)
+        .unwrap_or(0);
+    detail.last_commit_ts = run_git(path, &["log", "-1", "--format=%at"])
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    detail.last_commit_date =
+        run_git(path, &["log", "-1", "--format=%ad", "--date=short"]).unwrap_or_default();
+    if let Ok(out) = run_git(
+        path,
+        &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+    ) {
+        let mut parts = out.split_whitespace();
+        detail.ahead = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        detail.behind = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        detail.has_upstream = true;
+    }
+    detail
 }
 
 /// Count local branches from git files (no subprocess). Handles worktrees via
@@ -908,6 +950,14 @@ pub struct FreebuffProject {
     pub location: String,
 }
 
+/// Freebuff Desktop status line for a map project, when it applies.
+pub fn freebuff_desktop_status(desk: &[FreebuffProject], path: &str) -> Option<String> {
+    desk.iter()
+        .filter(|d| d.location == "local")
+        .find(|d| folder_contains(path, &d.path))
+        .map(|d| format!("Freebuff Desktop · local project · {}", d.name))
+}
+
 /// Visible default folder for Freebuff Desktop data: `~/Work/desktop`.
 /// Order: `PROJMAP_FREEBUFF_DIR`, then `BUFFDECK_DESKTOP_HOME`, then
 /// `~/Work/desktop`. This matches BuffDeck's shared desktop folder.
@@ -1331,7 +1381,7 @@ pub fn parse_hypr_clients(text: &str) -> Vec<HyprClient> {
                 .min(u32::MAX as u64) as u32,
         });
     }
-            out
+    out
 }
 
 /// Parse `hyprctl -j monitors` JSON into monitor rows. Bad JSON gives an empty list.
@@ -1593,9 +1643,7 @@ pub fn panel_hud_sessions_with(bin: &Path, sessions: &[HudSession]) -> Result<St
         // float first
         let float_arg = format!("hl.dsp.window.float({{ action = \"set\", window = \"{sel}\" }})");
         let _ = run_hypr_dispatch(bin, &float_arg);
-        let move_arg = format!(
-            "hl.dsp.window.move({{ x = {x}, y = {y}, window = \"{sel}\" }})"
-        );
+        let move_arg = format!("hl.dsp.window.move({{ x = {x}, y = {y}, window = \"{sel}\" }})");
         match run_hypr_dispatch(bin, &move_arg) {
             Ok(out) if hypr_dispatch_ok(&out) => ok_count += 1,
             Ok(out) => {
@@ -1610,9 +1658,8 @@ pub fn panel_hud_sessions_with(bin: &Path, sessions: &[HudSession]) -> Result<St
             }
             Err(e) => last_err = e,
         }
-        let resize_arg = format!(
-            "hl.dsp.window.resize({{ x = {cell_w}, y = {cell_h}, window = \"{sel}\" }})"
-        );
+        let resize_arg =
+            format!("hl.dsp.window.resize({{ x = {cell_w}, y = {cell_h}, window = \"{sel}\" }})");
         let _ = run_hypr_dispatch(bin, &resize_arg);
     }
     if ok_count == 0 {
@@ -2069,6 +2116,73 @@ mod tests {
     fn origin_url_is_parsed() {
         let cfg = "[remote \"upstream\"]\nurl = https://example.com/up\n[remote \"origin\"]\nurl = git@github.com:me/demo.git\n";
         assert_eq!(parse_origin_url(cfg), "git@github.com:me/demo.git");
+    }
+
+    #[test]
+    fn git_detail_reads_upstream_distance_and_changes() {
+        let root = temp_root("git-detail");
+        let remote = temp_root("git-detail-remote");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&remote).unwrap();
+        run_git(&remote, &["init", "--bare", "-q"]).unwrap();
+        run_git(&root, &["init", "-q"]).unwrap();
+        run_git(&root, &["config", "user.email", "test@example.com"]).unwrap();
+        run_git(&root, &["config", "user.name", "Test"]).unwrap();
+        fs::write(root.join("README.md"), "# hi\n").unwrap();
+        run_git(&root, &["add", "README.md"]).unwrap();
+        run_git(&root, &["commit", "-q", "-m", "First"]).unwrap();
+        let no_upstream = git_detail(&root);
+        assert!(!no_upstream.has_upstream);
+        assert_eq!(no_upstream.ahead, 0);
+        assert_eq!(no_upstream.dirty_files, 0);
+        assert!(no_upstream.last_commit_ts > 0);
+        assert!(!no_upstream.last_commit_date.is_empty());
+        run_git(
+            &root,
+            &["remote", "add", "origin", &remote.to_string_lossy()],
+        )
+        .unwrap();
+        run_git(&root, &["push", "-q", "-u", "origin", "HEAD"]).unwrap();
+        fs::write(root.join("README.md"), "# hi again\n").unwrap();
+        run_git(&root, &["add", "README.md"]).unwrap();
+        run_git(&root, &["commit", "-q", "-m", "Second"]).unwrap();
+        fs::write(root.join("scratch.txt"), "draft\n").unwrap();
+        let info = git_info(&root);
+        assert!(info.remote.contains("git-detail-remote"));
+        let detail = git_detail(&root);
+        assert!(detail.has_upstream);
+        assert_eq!(detail.ahead, 1);
+        assert_eq!(detail.behind, 0);
+        assert_eq!(detail.dirty_files, 1);
+        assert!(detail.last_commit_ts >= no_upstream.last_commit_ts);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&remote);
+    }
+
+    #[test]
+    fn freebuff_desktop_status_matches_local_projects_only() {
+        let desk = vec![
+            FreebuffProject {
+                name: "demo".into(),
+                path: "/work/desktop/demo".into(),
+                location: "local".into(),
+            },
+            FreebuffProject {
+                name: "cloudy".into(),
+                path: "".into(),
+                location: "cloud".into(),
+            },
+        ];
+        assert_eq!(
+            freebuff_desktop_status(&desk, "/work/desktop/demo").as_deref(),
+            Some("Freebuff Desktop · local project · demo")
+        );
+        assert_eq!(
+            freebuff_desktop_status(&desk, "/work/desktop/demo/sub").as_deref(),
+            Some("Freebuff Desktop · local project · demo")
+        );
+        assert!(freebuff_desktop_status(&desk, "/other/project").is_none());
+        assert!(freebuff_desktop_status(&[], "/work/desktop/demo").is_none());
     }
 
     #[test]

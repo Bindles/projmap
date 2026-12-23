@@ -8,7 +8,7 @@ Detailed handoff for the next dev session. Read this before you change code.
 - Website: https://bindles.github.io/projmap/ (GitHub Pages from `docs/`).
 - Release: v1.0.0 with a Linux x86_64 tarball (v0.2.0 was before it).
 - Build: `cargo build --release` is clean (no warnings), clippy clean.
-- Tests: `cargo test --release` -> 35 pass (1 in `main.rs`, 28 in `projects.rs`, 6 in `stats.rs`).
+- Tests: `cargo test --release` -> 38 pass (2 in `main.rs`, 30 in `projects.rs`, 6 in `stats.rs`).
 - Binary: `~/Projects/projmap/target/release/projmap`.
 - Launcher: `~/.local/share/applications/projmap.desktop`.
 - GUI was checked with `grim` screenshots at 1240x1100 and 1040x860.
@@ -17,6 +17,37 @@ Detailed handoff for the next dev session. Read this before you change code.
 
 ## What changed in the latest rounds
 
+- Project detail view (Dec 23):
+  - Cards can be highlighted with the arrow keys; `Enter` opens the detail
+    view for the highlighted card. Every home card has a **Details** button
+    (`card-details`), and a click on the card still opens the same view. The
+    back link reads **← Back to cards · Esc (view)** and `Esc` returns to
+    the cards.
+  - The project page now has a **DETAILS · FULL PICTURE** card: full path,
+    raw remote, clickable GitHub link, branch and local branch count,
+    ahead/behind from the upstream, uncommitted file count, last commit with
+    short date and relative age, setup files present/missing, TODO progress,
+    health score, file/folder/line counts, language lines, measured folder
+    size (capped at 250,000 entries), and Freebuff Desktop local status when
+    the folder is a Desktop local project. A **HEALTH SCORE DETAILS** card
+    lists every scoring rule and its points.
+  - `GitDetail` / `git_detail` (`src/projects.rs`) read upstream distance,
+    uncommitted file count, last commit timestamp and short date with `git`.
+    `freebuff_desktop_status` matches local Freebuff Desktop rows.
+    `health_breakdown` (`src/stats.rs`) returns the score parts and
+    `health_score` sums them. `ProjectStats` now keeps `remote` and
+    `readme_bytes`. The detail git and disk values are measured when a
+    project is opened (not in the draw loop).
+  - Tests: `git_detail_reads_upstream_distance_and_changes`,
+    `freebuff_desktop_status_matches_local_projects_only`,
+    `ahead_behind_reads_in_plain_words`, plus the health breakdown in
+    `health_and_rank_rise_with_structure`.
+  - Checked on screen on the real Wayland session with a temp root at
+    1100x760: home cards show the highlight and Details button, `Enter` opens
+    the detail view (full path, remote, GitHub link, branch, ahead/behind,
+    uncommitted count, last commit with date, setup files, TODO, file/language
+    counts, disk size, Freebuff Desktop status), and `Esc` returns to the
+    cards. A taller 1100x1000 shot confirmed the lower rows.
 - Home search on path (Dec 22): `/` search now matches the full project path
   as well as the name (`card_matches_search`), like quick jump already did.
   Test: `card_search_matches_name_and_path`. `__pycache__/` and `*.pyc` are
@@ -237,8 +268,9 @@ Detailed handoff for the next dev session. Read this before you change code.
 - Home: compact header (title, summary, totals line, avg health ring),
   sort pills (Name, Health, Recent; default Recent = frecency), project
   cards (name, path, health ring, status line, next step, 14-day mini
-  activity, key numbers). `Ctrl+R` refreshes from disk and reloads the
-  Freebuff Desktop list.
+  activity, key numbers, Details and Pin buttons). The highlighted card has
+  an accent border; arrows move it and `Enter` opens the detail view.
+  `Ctrl+R` refreshes from disk and reloads the Freebuff Desktop list.
 - "Freebuff Desktop" section below the cards: header with counts
   (`N local · M cloud · read-only`) and Show sizes, one-line local rows
   (name, short path, optional size, ghost actions Open folder, Copy path,
@@ -248,7 +280,7 @@ Detailed handoff for the next dev session. Read this before you change code.
 - Quick jump palette (`Ctrl+K` / `Ctrl+P`): fuzzy match, sorted by
   frecency = `visits * 3 + recency bonus` (6 if <1h, 4 if <1d, 2 if <7d,
   0.5 if <30d). `Enter` opens, arrows move, `Esc` closes.
-- Project page: fixed top area (back link + action row with New chat,
+- Project page (detail view): fixed top area (back to cards link + action row with New chat,
   Terminal, Folder, Copy path, GitHub, Tile 2; name/path + health ring),
   then a scroll area with stat tiles, language donut
   (`canvas()` + `PathBuilder::fill()` + `window.paint_path`), 14-day

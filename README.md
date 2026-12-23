@@ -23,6 +23,14 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   health ring, a plain status ("Active this week", "Uncommitted changes",
   "No git repo", "Needs setup", "Resting"), the next step, a small 14-day
   activity chart, and a few key numbers.
+- **Detail view**: press `Enter` on the highlighted card, click a card, or
+  click **Details** to open the full picture for a project in plain words:
+  full path, remote and GitHub link, branch, ahead/behind, uncommitted
+  changes, last commit and date, recent commits, setup files present or
+  missing, TODO progress, health score details, file, line and language
+  counts, full folder size, and Freebuff Desktop status when the project is
+  a Freebuff Desktop local project. **← Back to cards** or `Esc` returns to
+  the cards. Use the arrow keys to move the highlight between cards.
 - **Pin up to 4 apps**: click `☆ Pin` on any card (or in a project page or
   tile pane) to pin it and `★ Unpin` to remove it. Pinned apps appear at the
   top of the home view with detailed per-project info: 
@@ -149,13 +157,15 @@ the full list and developer notes, and the blog post
 | Key | Action |
 | --- | --- |
 | `/` | Search cards |
+| `←` `→` `↑` `↓` | Move the card highlight |
+| `Enter` | Open details for the highlighted card |
+| `Esc` | Back to cards, close, or clear search |
 | `Ctrl+K` or `Ctrl+P` | Quick jump palette |
 | `Ctrl+N` | New project |
 | `Ctrl+O` | Add existing folder |
 | `Ctrl+R` | Refresh from disk (also reloads the Freebuff Desktop list) |
 | `Enter` | Create / add / open |
 | `↑` `↓` | Move in quick jump |
-| `Esc` | Cancel, clear search, go back |
 | `?` | Show keyboard shortcuts |
 
 ## How the health score works

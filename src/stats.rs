@@ -29,8 +29,8 @@ const SKIP_DIRS: &[&str] = &[
 
 const BINARY_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "pdf", "zip", "gz", "xz", "zst", "bz2",
-    "tar", "so", "a", "o", "bin", "exe", "dll", "dylib", "wasm", "mp3", "mp4", "mov", "avi",
-    "wav", "ogg", "ttf", "otf", "woff", "woff2", "rlib", "rmeta", "svg",
+    "tar", "so", "a", "o", "bin", "exe", "dll", "dylib", "wasm", "mp3", "mp4", "mov", "avi", "wav",
+    "ogg", "ttf", "otf", "woff", "woff2", "rlib", "rmeta", "svg",
 ];
 
 #[derive(Clone, Debug)]
@@ -79,6 +79,10 @@ pub struct ProjectStats {
     pub branch: String,
     /// Cached: last commit subject.
     pub last_commit: String,
+    /// Cached: README.md byte size (for the health breakdown).
+    pub readme_bytes: u64,
+    /// Cached: raw origin remote URL.
+    pub remote: String,
     /// Cached: remote web link.
     pub github: String,
     /// Cached: setup file checks.
@@ -108,6 +112,8 @@ pub fn empty_project_stats() -> ProjectStats {
         has_github: false,
         branch: String::new(),
         last_commit: String::new(),
+        readme_bytes: 0,
+        remote: String::new(),
         github: String::new(),
         setup: Checks {
             readme: false,
@@ -256,6 +262,45 @@ fn count_file_lines(path: &Path, size: u64) -> Option<u64> {
     Some(if last == b'\n' { nl } else { nl + 1 })
 }
 
+/// Health score parts in plain words: (label, points, max points).
+pub fn health_breakdown(
+    chk: &Checks,
+    has_github: bool,
+    commits: u64,
+    recent_commits: u64,
+    todo_done: u64,
+    todo_open: u64,
+    readme_bytes: u64,
+) -> Vec<(&'static str, u32, u32)> {
+    let tasks = todo_done + todo_open;
+    let todo_points = if tasks > 0 {
+        (todo_done * 10).checked_div(tasks).unwrap_or(0) as u32
+    } else {
+        0
+    };
+    vec![
+        ("README.md present", if chk.readme { 10 } else { 0 }, 10),
+        ("AGENTS.md present", if chk.agents { 10 } else { 0 }, 10),
+        ("TODO.md present", if chk.todo { 10 } else { 0 }, 10),
+        ("Git repo", if chk.git { 10 } else { 0 }, 10),
+        ("Remote link", if has_github { 15 } else { 0 }, 15),
+        ("First commit", if commits >= 1 { 5 } else { 0 }, 5),
+        ("5 commits", if commits >= 5 { 5 } else { 0 }, 5),
+        ("20 commits", if commits >= 20 { 10 } else { 0 }, 10),
+        (
+            "Commit in last 14 days",
+            if recent_commits >= 1 { 10 } else { 0 },
+            10,
+        ),
+        ("TODO progress", todo_points, 10),
+        (
+            "README at least 80 bytes",
+            if readme_bytes >= 80 { 5 } else { 0 },
+            5,
+        ),
+    ]
+}
+
 pub fn health_score(
     chk: &Checks,
     has_github: bool,
@@ -265,41 +310,18 @@ pub fn health_score(
     todo_open: u64,
     readme_bytes: u64,
 ) -> u32 {
-    let mut h = 0u32;
-    if chk.readme {
-        h += 10;
-    }
-    if chk.agents {
-        h += 10;
-    }
-    if chk.todo {
-        h += 10;
-    }
-    if chk.git {
-        h += 10;
-    }
-    if has_github {
-        h += 15;
-    }
-    if commits >= 1 {
-        h += 5;
-    }
-    if commits >= 5 {
-        h += 5;
-    }
-    if commits >= 20 {
-        h += 10;
-    }
-    if recent_commits >= 1 {
-        h += 10;
-    }
-    let tasks = todo_done + todo_open;
-    if tasks > 0 {
-        h += (todo_done * 10).checked_div(tasks).unwrap_or(0) as u32;
-    }
-    if readme_bytes >= 80 {
-        h += 5;
-    }
+    let h: u32 = health_breakdown(
+        chk,
+        has_github,
+        commits,
+        recent_commits,
+        todo_done,
+        todo_open,
+        readme_bytes,
+    )
+    .iter()
+    .map(|(_, points, _)| *points)
+    .sum();
     h.min(100)
 }
 
@@ -465,7 +487,12 @@ fn scan_tree(path: &Path) -> Scanned {
 }
 
 fn git_count(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().ok()?;
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -495,8 +522,8 @@ pub fn project_stats(path: &Path) -> ProjectStats {
             .unwrap_or(false);
         // One git log gives recent commit dates, the recent log, the total
         // count (when under 400 commits) and the first commit date.
-        let log = git_count(path, &["log", "-n", "400", "--format=%at%x1f%h%x1f%s"])
-            .unwrap_or_default();
+        let log =
+            git_count(path, &["log", "-n", "400", "--format=%at%x1f%h%x1f%s"]).unwrap_or_default();
         let mut total_lines = 0u64;
         for line in log.lines() {
             let mut it = line.splitn(3, '\u{1f}');
@@ -589,6 +616,8 @@ pub fn project_stats(path: &Path) -> ProjectStats {
         has_github,
         branch,
         last_commit,
+        readme_bytes,
+        remote: info.remote,
         github,
         setup: chk,
     }
@@ -821,6 +850,17 @@ mod tests {
         assert_eq!(health_score(&full, true, 25, 3, 4, 1, 200), 98);
         let h = health_score(&full, true, 25, 3, 5, 0, 200);
         assert_eq!(h, 100);
+        let parts = health_breakdown(&full, true, 25, 3, 5, 0, 200);
+        assert_eq!(parts.len(), 11);
+        let sum: u32 = parts.iter().map(|(_, points, _)| *points).sum();
+        assert_eq!(sum, 100);
+        assert!(parts.iter().any(|(label, points, max)| {
+            *label == "Remote link" && *points == 15 && *max == 15
+        }));
+        let partial = health_breakdown(&empty, false, 1, 0, 1, 1, 0);
+        let sum_partial: u32 = partial.iter().map(|(_, points, _)| *points).sum();
+        assert_eq!(sum_partial, 10);
+        assert_eq!(health_score(&empty, false, 1, 0, 1, 1, 0), 10);
     }
 
     #[test]
@@ -829,7 +869,11 @@ mod tests {
         let mut reg = Registry::load_from(root.clone());
         let p = reg.create_project("demo").unwrap();
         let dir = Path::new(&p.path);
-        fs::write(dir.join("main.rs"), "fn main() {\n    println!(\"hi\");\n}\n").unwrap();
+        fs::write(
+            dir.join("main.rs"),
+            "fn main() {\n    println!(\"hi\");\n}\n",
+        )
+        .unwrap();
         fs::write(dir.join("TODO.md"), "# TODO\n- [x] done\n- [ ] open\n").unwrap();
         let s = project_stats(dir);
         assert!(s.is_repo);
