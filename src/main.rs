@@ -157,6 +157,13 @@ fn fuzzy_match_chars(q: &[char], text_lower: &str) -> bool {
     qi == q.len()
 }
 
+/// Home card search: fuzzy match on the name or the full path.
+fn card_matches_search(q: &[char], name_lower: &str, path_lower: &str) -> bool {
+    q.is_empty()
+        || fuzzy_match_chars(q, name_lower)
+        || fuzzy_match_chars(q, path_lower)
+}
+
 /// Plain words for a project: (headline, color, next step).
 fn status_info(s: &ProjectStats) -> (String, u32, String) {
     if !s.is_repo {
@@ -1668,7 +1675,8 @@ impl ProjMapApp {
                     return None;
                 }
                 let lower = p.name.to_lowercase();
-                if !q.is_empty() && !fuzzy_match_chars(&q, &lower) {
+                let path_lower = p.path.to_lowercase();
+                if !card_matches_search(&q, &lower, &path_lower) {
                     return None;
                 }
                 Some((p.clone(), lower))
@@ -4655,4 +4663,21 @@ fn main() {
         .detach_and_log_err(cx);
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::card_matches_search;
+
+    #[test]
+    fn card_search_matches_name_and_path() {
+        let q = |s: &str| s.chars().collect::<Vec<char>>();
+        let name = "projmap";
+        let path = "/home/nick/projects/clients/acme";
+        assert!(card_matches_search(&q(""), name, path));
+        assert!(card_matches_search(&q("prj"), name, path));
+        assert!(card_matches_search(&q("acme"), name, path));
+        assert!(card_matches_search(&q("clients"), name, path));
+        assert!(!card_matches_search(&q("zzz"), name, path));
+    }
 }

@@ -31,5 +31,6 @@
 - [x] mPOWER: pull a chat no matter what (pid/title fallback + launch replacement), Panel all into an even grid up to 6 ways on the current workspace, smaller default window, standalone magic.sh. See SPEC.md.
 - [x] Follow moved folders: store `.freebuff/project-id` in the map and offer **Update path** when the same id is found at a new folder (never auto-move).
 - [x] Optional: read Bufferx registry + live-copy records read-only (`registry.json`, `live-copy/*.json`) and show `home PC` / `policy` / `live copy` on the project page (match by project-id or path).
-- [ ] BuffDeck agent: add `buffdeck-msg open-folder <folder>` to the helper. `buffdeck` is now on PATH (verified Dec 17), but `buffdeck-msg help` still has no `open-folder`, so ProjMap keeps the foot fallback.
+- [x] BuffDeck agent: add `buffdeck-msg open-folder <folder>` to the helper (done Dec 21; supersedes the Dec 17 note above; ProjMap needs BuffDeck running and keeps the foot fallback).
+- [x] Home card search matches the full project path too, like quick jump (fuzzy name or path).
 - [x] Visual check in private headless sway at 1240x1000: Bufferx line on the demo page; **Update path** on a missing ghost project (opened moved-ghost, merged visits).

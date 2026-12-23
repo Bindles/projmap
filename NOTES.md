@@ -8,7 +8,7 @@ Detailed handoff for the next dev session. Read this before you change code.
 - Website: https://bindles.github.io/projmap/ (GitHub Pages from `docs/`).
 - Release: v1.0.0 with a Linux x86_64 tarball (v0.2.0 was before it).
 - Build: `cargo build --release` is clean (no warnings), clippy clean.
-- Tests: `cargo test --release` -> 34 pass (28 in `projects.rs`, 6 in `stats.rs`).
+- Tests: `cargo test --release` -> 35 pass (1 in `main.rs`, 28 in `projects.rs`, 6 in `stats.rs`).
 - Binary: `~/Projects/projmap/target/release/projmap`.
 - Launcher: `~/.local/share/applications/projmap.desktop`.
 - GUI was checked with `grim` screenshots at 1240x1100 and 1040x860.
@@ -17,6 +17,10 @@ Detailed handoff for the next dev session. Read this before you change code.
 
 ## What changed in the latest rounds
 
+- Home search on path (Dec 22): `/` search now matches the full project path
+  as well as the name (`card_matches_search`), like quick jump already did.
+  Test: `card_search_matches_name_and_path`. `__pycache__/` and `*.pyc` are
+  ignored in `.gitignore`.
 - Live Freebuff focus (Dec 21):
   - `HudSession` keeps `id`, `tmuxSession`, `pid`, `task`, `statusLabel`,
     `statusColor`, `statusIcon`, `accountColor`, `windowTitle`,
@@ -342,8 +346,8 @@ the project page. It never removes it (the old strip tool is gone).
    snapshot.
 3. **Size display is built.** Show sizes gives per-folder and total size,
    read-only. Any delete/cleanup helper stays out unless the user asks.
-4. **Palette extras.** Quick jump already matches names and full paths.
-   Home search still matches names only; path segments there are optional.
+4. **Palette extras.** Quick jump and home search both match names and full
+   paths now. Sorting home results by path match strength is optional.
 
 ## Verify
 

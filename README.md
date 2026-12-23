@@ -46,7 +46,8 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   (older than 15 s) are ignored, and a closed window shows a clear message in
   the status bar. `PROJMAP_HYPRCTL_BIN` overrides the `hyprctl` binary.
 - **Views in the sidebar**: All projects, Needs work, Active, Resting.
-  Each view has a count. Search cards with `/` (spaces work: `rails of ui`).
+  Each view has a count. Search cards with `/` by name or full path (spaces
+  work: `rails of ui`).
 - **Quick jump (Ctrl+K or Ctrl+P)**: fuzzy search over all projects, sorted
   by frecency (how often and how recently you opened each one), like `z`.
   Visit counts and last-opened times are saved in the map file. Names with
