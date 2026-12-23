@@ -23,6 +23,28 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   health ring, a plain status ("Active this week", "Uncommitted changes",
   "No git repo", "Needs setup", "Resting"), the next step, a small 14-day
   activity chart, and a few key numbers.
+- **Pin up to 4 apps**: click `☆ Pin` on any card (or in a project page or
+  tile pane) to pin it and `★ Unpin` to remove it. Pinned apps appear at the
+  top of the home view with detailed per-project info: 
+  **Development** state (**Being developed now** when a live Freebuff chat
+  is working in the folder, **Being developed** with commits in the last
+  14 days, **Just started**, **Resting**, or **Not tracked yet**), last
+  commit, 14-day activity, branch, files, lines, commits, languages, TODO
+  progress, uncommitted changes, setup checks, health, live Freebuff chat
+  titles and status from the Freebuff HUD snapshot, and BuffDeck session
+  status. Live state refreshes every 5 s; pin flags are saved in the map
+  file. Pinned apps also come first in quick jump.
+- **Live Freebuff sessions**: ProjMap reads the Freebuff HUD snapshot
+  (`$XDG_STATE_HOME/freebuff-hud/status.json`, else
+  `~/.local/state/freebuff-hud/status.json`) every 5 s. When a Freebuff CLI
+  session is working in a project folder (or a folder inside it), ProjMap
+  shows it on the home view, pinned cards, tile panes, project cards (a live
+  count) and the project page with its status, account, latest task and how
+  long it has been working. Click any live session row to bring that
+  terminal window to the front on Hyprland (new Lua dispatch first, older
+  `focuswindow` fallback) and switch to its workspace. Stale snapshots
+  (older than 15 s) are ignored, and a closed window shows a clear message in
+  the status bar. `PROJMAP_HYPRCTL_BIN` overrides the `hyprctl` binary.
 - **Views in the sidebar**: All projects, Needs work, Active, Resting.
   Each view has a count. Search cards with `/` (spaces work: `rails of ui`).
 - **Quick jump (Ctrl+K or Ctrl+P)**: fuzzy search over all projects, sorted
@@ -76,10 +98,12 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   `PROJMAP_FBX_DIR` overrides the Bufferx config folder (default
   `$XDG_CONFIG_HOME/fbx` then `~/.config/fbx`). ProjMap never writes Bufferx
   files and runs no Bufferx commands.
-- **BuffDeck**: when BuffDeck is running and its helper supports
-  `open-folder`, the New chat button becomes **Chat in BuffDeck** and opens
-  the project folder in a BuffDeck Deck tab. Without that helper, it falls
-  back to `foot -D <folder> -e freebuff`. The project page shows one quiet
+- **BuffDeck**: when BuffDeck is running (`ctl.env` in its home) and its
+  helper supports `open-folder`, the New chat button becomes **Chat in
+  BuffDeck** and opens the project folder in a BuffDeck Deck tab. If BuffDeck
+  is closed or the handoff fails, it falls back to
+  `foot -D <folder> -e freebuff`, so a project like `~/Work` still opens in a
+  Freebuff chat. The project page shows one quiet
   session line (`BuffDeck · <account> <status>`) when a BuffDeck session is
   in that folder. ProjMap reads only local files and local helper output,
   and opens no network ports.
@@ -221,5 +245,8 @@ MIT. See [LICENSE](LICENSE).
 - ProjMap never scans `~/Work` or `~/Deebuff` for the project map, and never
   moves them. `~/Work/desktop` is only used as the read-only Freebuff
   Desktop list.
-- The Freebuff CLI launcher defaults to `~/Work`.- Freebuff Desktop cloud projects are listed nowhere in the map on
+- The Freebuff CLI launcher defaults to `~/Work`, and ProjMap's New chat
+  fallback opens `~/Work` in Freebuff CLI when `Work` is in the map (add it
+  with Ctrl+O if it is not listed).
+- Freebuff Desktop cloud projects are listed nowhere in the map on
   purpose: their code is not on this machine.

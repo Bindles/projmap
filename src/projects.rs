@@ -10,6 +10,8 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAP_FILE_NAME: &str = ".projmap.json";
+/// At most this many apps can be pinned to the top of the home view.
+pub const MAX_PINNED: usize = 4;
 
 pub const AGENTS_STUB: &str = "# Rules for AI agents\n\n\
 - One project = this folder = one git repo.\n\
@@ -33,6 +35,9 @@ pub struct Project {
     /// Stable Freebuff project id from `.freebuff/project-id` (read-only).
     #[serde(default)]
     pub project_id: String,
+    /// Pinned apps show at the top of the home view with detailed info (max 4).
+    #[serde(default)]
+    pub pinned: bool,
     /// True when the folder is not on disk right now. The map keeps the entry.
     #[serde(skip)]
     pub missing: bool,
@@ -317,7 +322,8 @@ pub fn ensure_structure(path: &Path, name: &str) -> Result<Vec<String>, String> 
     let mut added: Vec<String> = Vec::new();
     let readme = path.join("README.md");
     if !readme.exists() {
-        fs::write(&readme, readme_stub(name)).map_err(|e| format!("Cannot write README.md: {e}"))?;
+        fs::write(&readme, readme_stub(name))
+            .map_err(|e| format!("Cannot write README.md: {e}"))?;
         added.push("README.md".into());
     }
     let agents = path.join("AGENTS.md");
@@ -499,6 +505,7 @@ fn push_project(found: &mut Vec<Project>, path: &Path) {
         visits: 0,
         last_opened_unix: 0,
         project_id: String::new(),
+        pinned: false,
         missing: false,
     });
 }
@@ -643,6 +650,18 @@ impl Registry {
 
         projects.sort_by_key(|a| (a.name.to_lowercase(), a.path.clone()));
         archived.sort_by_key(|a| (a.name.to_lowercase(), a.path.clone()));
+        // Keep the pin limit even if the map file was edited by hand.
+        let mut pins_left = MAX_PINNED;
+        for p in &mut projects {
+            if p.pinned {
+                if pins_left == 0 {
+                    p.pinned = false;
+                    changed = true;
+                } else {
+                    pins_left -= 1;
+                }
+            }
+        }
         let reg = Registry {
             root,
             map_file,
@@ -689,6 +708,28 @@ impl Registry {
         }
     }
 
+    /// Pin or unpin an app. At most MAX_PINNED apps can be pinned at once;
+    /// the flag is saved in the map file. Returns the new pinned state.
+    pub fn toggle_pin(&mut self, path: &str) -> Result<bool, String> {
+        let Some(pos) = self.projects.iter().position(|p| p.path == path) else {
+            return Err("That project is not in the map.".into());
+        };
+        if self.projects[pos].pinned {
+            self.projects[pos].pinned = false;
+            self.save();
+            return Ok(false);
+        }
+        let pinned = self.projects.iter().filter(|p| p.pinned).count();
+        if pinned >= MAX_PINNED {
+            return Err(format!(
+                "You can pin up to {MAX_PINNED} apps. Unpin one first."
+            ));
+        }
+        self.projects[pos].pinned = true;
+        self.save();
+        Ok(true)
+    }
+
     /// Make a new project folder: git repo + README.md + AGENTS.md + TODO.md,
     /// then add it to the map.
     pub fn create_project(&mut self, raw_name: &str) -> Result<Project, String> {
@@ -706,6 +747,7 @@ impl Registry {
             visits: 0,
             last_opened_unix: 0,
             project_id: freebuff_lock(&dir).unwrap_or_default(),
+            pinned: false,
             missing: false,
         };
         if let Err(e) = ensure_structure(&dir, name) {
@@ -748,8 +790,8 @@ impl Registry {
         } else {
             self.root.join(expanded)
         };
-        let path = fs::canonicalize(&abs)
-            .map_err(|_| format!("No such folder: {}", abs.display()))?;
+        let path =
+            fs::canonicalize(&abs).map_err(|_| format!("No such folder: {}", abs.display()))?;
         if !path.is_dir() {
             return Err(format!("Not a folder: {}", path.display()));
         }
@@ -775,6 +817,7 @@ impl Registry {
             visits: 0,
             last_opened_unix: 0,
             project_id: freebuff_lock(&path).unwrap_or_default(),
+            pinned: false,
             missing: false,
         };
         self.projects.push(project.clone());
@@ -801,14 +844,18 @@ impl Registry {
     /// Point a map entry at a new folder for the same project. Visits stay.
     /// Never moves or changes files on disk. If the new folder is already in
     /// the map, merge the old entry's visits into it and drop the duplicate.
-    pub fn update_project_path(&mut self, old_path: &str, raw_new: &str) -> Result<Project, String> {
+    pub fn update_project_path(
+        &mut self,
+        old_path: &str,
+        raw_new: &str,
+    ) -> Result<Project, String> {
         let old_path = old_path.trim();
         let raw_new = raw_new.trim();
         if raw_new.is_empty() {
             return Err("Choose a folder path.".into());
         }
-        let canonical = fs::canonicalize(raw_new)
-            .map_err(|_| format!("No such folder: {raw_new}"))?;
+        let canonical =
+            fs::canonicalize(raw_new).map_err(|_| format!("No such folder: {raw_new}"))?;
         if !canonical.is_dir() {
             return Err(format!("Not a folder: {}", canonical.display()));
         }
@@ -941,10 +988,17 @@ fn helper_supports_open_folder(helper: &Path) -> bool {
     }
 }
 
-/// True when the local BuffDeck helper offers `open-folder <folder>`.
+/// True when the helper offers `open-folder` and BuffDeck is running. When
+/// BuffDeck is closed the helper still prints `open-folder` in its help, but
+/// every call fails, so ProjMap must fall back to `foot + freebuff` instead.
+pub fn buffdeck_can_open_folder(helper: &Path, ctl_env: &Path) -> bool {
+    helper_supports_open_folder(helper) && ctl_env.is_file()
+}
+
+/// True when `buffdeck-msg open-folder <folder>` can work right now.
 pub fn buffdeck_supports_open_folder() -> bool {
     buffdeck_helper()
-        .map(|h| helper_supports_open_folder(&h))
+        .map(|h| buffdeck_can_open_folder(&h, &buffdeck_home().join("ctl.env")))
         .unwrap_or(false)
 }
 
@@ -1008,13 +1062,570 @@ pub fn buffdeck_sessions(bin: &Path) -> Vec<BuffdeckSession> {
 
 /// One quiet status line for a project folder, matched by session folder.
 pub fn buffdeck_line_for(sessions: &[BuffdeckSession], folder: &str) -> Option<String> {
-    let hit = sessions.iter().find(|s| !s.cwd.is_empty() && s.cwd == folder)?;
+    let hit = sessions
+        .iter()
+        .find(|s| !s.cwd.is_empty() && s.cwd == folder)?;
     let status = if hit.status.is_empty() {
         "idle"
     } else {
         hit.status.as_str()
     };
     Some(format!("BuffDeck · {} {}", hit.name, status))
+}
+
+/// One live Freebuff CLI session from the Freebuff HUD snapshot (read-only).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HudSession {
+    pub id: String,
+    pub tmux_session: String,
+    pub pid: u32,
+    pub project: String,
+    pub title: String,
+    pub task: String,
+    pub status: String,
+    pub status_label: String,
+    pub status_color: String,
+    pub status_icon: String,
+    pub account: String,
+    pub account_color: String,
+    pub cwd: String,
+    pub window_title: String,
+    pub window_address: String,
+    pub working_since: u64,
+    pub chat_id: String,
+}
+
+fn hud_str(v: &serde_json::Value, key: &str) -> String {
+    v.get(key)
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+/// Parse "#RRGGBB" (or "RRGGBB") into 0xRRGGBB.
+pub fn parse_hex_color(text: &str) -> Option<u32> {
+    let t = text.trim().trim_start_matches('#');
+    if t.len() == 6 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
+        u32::from_str_radix(t, 16).ok()
+    } else {
+        None
+    }
+}
+
+/// Path of the Freebuff HUD snapshot: `$XDG_STATE_HOME/freebuff-hud/status.json`
+/// else `~/.local/state/freebuff-hud/status.json`.
+pub fn freebuff_hud_state_path() -> PathBuf {
+    if let Ok(x) = std::env::var("XDG_STATE_HOME") {
+        if !x.trim().is_empty() {
+            return PathBuf::from(x.trim())
+                .join("freebuff-hud")
+                .join("status.json");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home)
+        .join(".local")
+        .join("state")
+        .join("freebuff-hud")
+        .join("status.json")
+}
+
+/// Parse a Freebuff HUD snapshot. A snapshot older than 15 s (the service is
+/// stopped) or a malformed file gives an empty list, so ghost sessions never
+/// show up as active development.
+pub fn parse_hud_sessions(text: &str, now_ms: u64) -> Vec<HudSession> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let updated = v.get("updatedAt").and_then(|x| x.as_u64()).unwrap_or(0);
+    if updated == 0 || now_ms.saturating_sub(updated) > 15_000 || updated > now_ms + 5_000 {
+        return Vec::new();
+    }
+    let Some(arr) = v.get("sessions").and_then(|s| s.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for s in arr {
+        let cwd = hud_str(s, "cwd");
+        if cwd.is_empty() {
+            continue;
+        }
+        out.push(HudSession {
+            id: hud_str(s, "id"),
+            tmux_session: hud_str(s, "tmuxSession"),
+            pid: s
+                .get("pid")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0)
+                .min(u32::MAX as u64) as u32,
+            project: hud_str(s, "project"),
+            title: hud_str(s, "title"),
+            task: hud_str(s, "task"),
+            status: hud_str(s, "status"),
+            status_label: hud_str(s, "statusLabel"),
+            status_color: hud_str(s, "statusColor"),
+            status_icon: hud_str(s, "statusIcon"),
+            account: hud_str(s, "accountLabel"),
+            account_color: hud_str(s, "accountColor"),
+            cwd,
+            window_title: hud_str(s, "windowTitle"),
+            window_address: hud_str(s, "windowAddress"),
+            working_since: s.get("workingSince").and_then(|x| x.as_u64()).unwrap_or(0),
+            chat_id: hud_str(s, "chatId"),
+        });
+    }
+    out
+}
+
+/// Read live Freebuff CLI sessions from the HUD snapshot (read-only).
+pub fn freebuff_hud_sessions() -> Vec<HudSession> {
+    let Ok(text) = fs::read_to_string(freebuff_hud_state_path()) else {
+        return Vec::new();
+    };
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    parse_hud_sessions(&text, now_ms)
+}
+
+/// Path of the richer Freebuff Plus reader snapshot (read-only). Honors
+/// `FREEBUFF_PLUS_STATE`, then `$XDG_STATE_HOME/freebuff-plus/status.json`,
+/// then `~/.local/state/freebuff-plus/status.json`.
+pub fn freebuff_plus_state_path() -> PathBuf {
+    if let Ok(p) = std::env::var("FREEBUFF_PLUS_STATE") {
+        if !p.trim().is_empty() {
+            return PathBuf::from(p.trim());
+        }
+    }
+    if let Ok(x) = std::env::var("XDG_STATE_HOME") {
+        if !x.trim().is_empty() {
+            return PathBuf::from(x.trim())
+                .join("freebuff-plus")
+                .join("status.json");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home)
+        .join(".local")
+        .join("state")
+        .join("freebuff-plus")
+        .join("status.json")
+}
+
+/// Read the richer Freebuff Plus snapshot when it exists and is fresh; this is
+/// the reader layer for Freebuff CLI chats (like Freebuff Desktop for cloud
+/// projects). Falls back to the plain HUD snapshot.
+pub fn freebuff_live_sessions() -> Vec<HudSession> {
+    if let Ok(text) = fs::read_to_string(freebuff_plus_state_path()) {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let v = parse_hud_sessions(&text, now_ms);
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    freebuff_hud_sessions()
+}
+
+fn folder_contains(cwd: &str, folder: &str) -> bool {
+    let c = cwd.trim_end_matches('/');
+    let f = folder.trim_end_matches('/');
+    if f.is_empty() {
+        return false;
+    }
+    c == f || c.starts_with(&format!("{f}/"))
+}
+
+/// A group of live Freebuff sessions that look like duplicates of one chat.
+#[derive(Clone, Debug)]
+pub struct HudGroup {
+    pub key: String,
+    pub sessions: Vec<HudSession>,
+}
+
+/// Group sessions that are likely the same chat. Match by chat id, then by
+/// normalized title inside the same folder, and fall back to the folder alone
+/// when no title is available. Groups are sorted by their first session.
+pub fn group_hud_sessions(sessions: &[HudSession]) -> Vec<HudGroup> {
+    let mut groups: Vec<HudGroup> = Vec::new();
+    for s in sessions {
+        let key = if !s.chat_id.trim().is_empty() {
+            format!("id:{}", s.chat_id.trim())
+        } else {
+            let t = s.title.trim().to_lowercase();
+            if t.is_empty() {
+                format!("folder:{}", s.cwd.trim())
+            } else {
+                format!("folder:{}|title:{}", s.cwd.trim(), t)
+            }
+        };
+        if let Some(g) = groups.iter_mut().find(|g| g.key == key) {
+            g.sessions.push(s.clone());
+        } else {
+            groups.push(HudGroup {
+                key,
+                sessions: vec![s.clone()],
+            });
+        }
+    }
+    groups
+}
+
+/// HUD sessions whose working folder is this project or inside it.
+pub fn hud_sessions_for(sessions: &[HudSession], folder: &str) -> Vec<HudSession> {
+    sessions
+        .iter()
+        .filter(|s| !s.cwd.is_empty() && folder_contains(&s.cwd, folder))
+        .cloned()
+        .collect()
+}
+
+/// One Hyprland monitor row from `hyprctl -j monitors` (read-only).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HyprMonitor {
+    pub id: i64,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+    pub x: i32,
+    pub y: i32,
+    pub active_workspace_id: i64,
+}
+
+/// One Hyprland client row from `hyprctl -j clients` (read-only).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HyprClient {
+    pub address: String,
+    pub title: String,
+    pub class: String,
+    pub pid: u32,
+}
+
+/// Parse `hyprctl -j clients` JSON into client rows. Bad JSON gives an empty list.
+pub fn parse_hypr_clients(text: &str) -> Vec<HyprClient> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let Some(arr) = v.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for c in arr {
+        let address = hud_str(c, "address");
+        if address.is_empty() {
+            continue;
+        }
+        out.push(HyprClient {
+            address,
+            title: hud_str(c, "title"),
+            class: hud_str(c, "class"),
+            pid: c
+                .get("pid")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0)
+                .min(u32::MAX as u64) as u32,
+        });
+    }
+            out
+}
+
+/// Parse `hyprctl -j monitors` JSON into monitor rows. Bad JSON gives an empty list.
+pub fn parse_hypr_monitors(text: &str) -> Vec<HyprMonitor> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let Some(arr) = v.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for m in arr {
+        let name = hud_str(m, "name");
+        if name.is_empty() {
+            continue;
+        }
+        let active_ws = m
+            .get("activeWorkspace")
+            .and_then(|w| w.get("id"))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0);
+        out.push(HyprMonitor {
+            id: m.get("id").and_then(|x| x.as_i64()).unwrap_or(0),
+            name,
+            width: m.get("width").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+            height: m.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+            scale: m.get("scale").and_then(|x| x.as_f64()).unwrap_or(1.0),
+            x: m.get("x").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+            y: m.get("y").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+            active_workspace_id: active_ws,
+        });
+    }
+    out
+}
+
+fn valid_window_address(addr: &str) -> bool {
+    let t = addr.trim();
+    t.len() >= 3 && t.starts_with("0x") && t[2..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Pick the Hyprland window address for a HUD session: the snapshot address
+/// when that window still exists, else the client with the same window title,
+/// then a client whose title carries `[Project](Chat title)`.
+pub fn window_address_for(clients: &[HyprClient], s: &HudSession) -> Option<String> {
+    let addr = s.window_address.trim();
+    if valid_window_address(addr)
+        && (clients.is_empty() || clients.iter().any(|c| c.address.eq_ignore_ascii_case(addr)))
+    {
+        return Some(addr.to_string());
+    }
+    let wt = s.window_title.trim();
+    if !wt.is_empty() {
+        if let Some(c) = clients.iter().find(|c| c.title.trim() == wt) {
+            return Some(c.address.clone());
+        }
+    }
+    if !s.project.is_empty() && !s.title.is_empty() {
+        let marker = format!("[{}]({})", s.project, s.title);
+        if let Some(c) = clients.iter().find(|c| c.title.contains(&marker)) {
+            return Some(c.address.clone());
+        }
+    }
+    if !s.title.is_empty() {
+        if let Some(c) = clients.iter().find(|c| c.title.contains(&s.title)) {
+            return Some(c.address.clone());
+        }
+    }
+    if s.pid != 0 {
+        if let Some(c) = clients.iter().find(|c| c.pid == s.pid) {
+            return Some(c.address.clone());
+        }
+    }
+    None
+}
+
+/// Hyprland control binary: `PROJMAP_HYPRCTL_BIN`, else `hyprctl`.
+pub fn hyprctl_bin() -> PathBuf {
+    std::env::var("PROJMAP_HYPRCTL_BIN")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("hyprctl"))
+}
+
+fn query_hypr_clients(bin: &Path) -> Option<Vec<HyprClient>> {
+    let out = Command::new(bin).args(["-j", "clients"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(parse_hypr_clients(&String::from_utf8_lossy(&out.stdout)))
+}
+
+fn hypr_dispatch_ok(out: &std::process::Output) -> bool {
+    if !out.status.success() {
+        return false;
+    }
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .to_lowercase();
+    !text.contains("error") && !text.contains("invalid") && !text.contains("unknown")
+}
+
+fn run_hypr_dispatch(bin: &Path, arg: &str) -> Result<std::process::Output, String> {
+    Command::new(bin)
+        .arg("dispatch")
+        .arg(arg)
+        .output()
+        .map_err(|e| format!("Could not run {}: {e}", bin.display()))
+}
+
+/// Bring the terminal window of one Freebuff HUD session to the front.
+/// Works with Hyprland 0.57 Lua dispatch (`hl.dsp.focus`) and falls back to
+/// the older `focuswindow address:` form. Read-only: it only focuses a window.
+pub fn focus_hud_session_with(bin: &Path, s: &HudSession) -> Result<String, String> {
+    let label = if !s.title.trim().is_empty() {
+        s.title.trim().to_string()
+    } else if !s.project.trim().is_empty() {
+        s.project.trim().to_string()
+    } else {
+        "Freebuff".to_string()
+    };
+    let clients = query_hypr_clients(bin);
+    let addr = match clients {
+        Some(ref list) => window_address_for(list, s)
+            .ok_or_else(|| format!("The Freebuff window for \"{label}\" is not open anymore."))?,
+        None => {
+            let a = s.window_address.trim();
+            if !valid_window_address(a) {
+                return Err(format!(
+                    "Could not find the Freebuff window for \"{label}\". Is Hyprland running?"
+                ));
+            }
+            a.to_string()
+        }
+    };
+    let lua = format!("hl.dsp.focus({{ window = \"address:{addr}\" }})");
+    let first_err = match run_hypr_dispatch(bin, &lua) {
+        Ok(out) if hypr_dispatch_ok(&out) => {
+            return Ok(format!("Brought Freebuff to front: {label}"));
+        }
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            if err.is_empty() {
+                String::from_utf8_lossy(&out.stdout).trim().to_string()
+            } else {
+                err
+            }
+        }
+        Err(e) => e,
+    };
+    let classic = format!("focuswindow address:{addr}");
+    match run_hypr_dispatch(bin, &classic) {
+        Ok(out) if hypr_dispatch_ok(&out) => Ok(format!("Brought Freebuff to front: {label}")),
+        Ok(out) => {
+            let msg = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let msg = if msg.trim().is_empty() {
+                first_err
+            } else {
+                msg.trim().to_string()
+            };
+            Err(format!("Could not bring Freebuff to front: {msg}"))
+        }
+        Err(e) => Err(format!("Could not bring Freebuff to front: {e}")),
+    }
+}
+
+/// Bring the terminal window of one Freebuff HUD session to the front.
+pub fn focus_hud_session(s: &HudSession) -> Result<String, String> {
+    focus_hud_session_with(&hyprctl_bin(), s)
+}
+
+fn query_hypr_monitors(bin: &Path) -> Option<Vec<HyprMonitor>> {
+    let out = Command::new(bin).args(["-j", "monitors"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(parse_hypr_monitors(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Tile (panel) all given Freebuff HUD session windows into a grid on the
+/// active monitor. Floats each window, moves it to its cell and resizes it.
+/// Returns a short summary. Read-only: only moves/resizes windows.
+pub fn panel_hud_sessions(sessions: &[HudSession]) -> Result<String, String> {
+    panel_hud_sessions_with(&hyprctl_bin(), sessions)
+}
+
+pub fn panel_hud_sessions_with(bin: &Path, sessions: &[HudSession]) -> Result<String, String> {
+    if sessions.is_empty() {
+        return Err("No live Freebuff sessions to panel.".to_string());
+    }
+    let clients = query_hypr_clients(bin).unwrap_or_default();
+    let monitors = query_hypr_monitors(bin).unwrap_or_default();
+    let mon = monitors.into_iter().next().unwrap_or(HyprMonitor {
+        id: 0,
+        name: String::new(),
+        width: 1920,
+        height: 1080,
+        scale: 1.0,
+        x: 0,
+        y: 0,
+        active_workspace_id: 0,
+    });
+    let scale = if mon.scale > 0.0 { mon.scale } else { 1.0 };
+    let mw = (mon.width as f64 / scale).round() as i32;
+    let mh = (mon.height as f64 / scale).round() as i32;
+    let off_x = mon.x;
+    let off_y = mon.y;
+
+    let mut addrs: Vec<String> = Vec::new();
+    for s in sessions {
+        if let Some(a) = window_address_for(&clients, s) {
+            if !addrs.iter().any(|x| x.eq_ignore_ascii_case(&a)) {
+                addrs.push(a);
+            }
+        }
+    }
+    if addrs.is_empty() {
+        return Err("No open Freebuff windows to panel.".to_string());
+    }
+    // Never more than 6 at once: an even split up to 6 ways.
+    addrs.truncate(6);
+    let n = addrs.len();
+    let cols = if n <= 1 {
+        1
+    } else if n <= 4 {
+        2
+    } else if n <= 9 {
+        3
+    } else {
+        4
+    };
+    let rows = n.div_ceil(cols);
+    let cell_w = (mw / cols as i32).max(200);
+    let cell_h = (mh / rows as i32).max(150);
+
+    let mut ok_count = 0usize;
+    let mut last_err = String::new();
+    for (i, addr) in addrs.iter().enumerate() {
+        let col = (i % cols) as i32;
+        let row = (i / cols) as i32;
+        let x = off_x + col * cell_w;
+        let y = off_y + row * cell_h;
+        let sel = format!("address:{addr}");
+        // Bring to the current workspace first (never leave a chat far away).
+        if mon.active_workspace_id > 0 {
+            let ws_arg = format!(
+                "hl.dsp.window.move({{ workspace = {}, follow = false, window = \"{sel}\" }})",
+                mon.active_workspace_id
+            );
+            let _ = run_hypr_dispatch(bin, &ws_arg);
+        }
+        // float first
+        let float_arg = format!("hl.dsp.window.float({{ action = \"set\", window = \"{sel}\" }})");
+        let _ = run_hypr_dispatch(bin, &float_arg);
+        let move_arg = format!(
+            "hl.dsp.window.move({{ x = {x}, y = {y}, window = \"{sel}\" }})"
+        );
+        match run_hypr_dispatch(bin, &move_arg) {
+            Ok(out) if hypr_dispatch_ok(&out) => ok_count += 1,
+            Ok(out) => {
+                let msg = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                if !msg.trim().is_empty() {
+                    last_err = msg.trim().to_string();
+                }
+            }
+            Err(e) => last_err = e,
+        }
+        let resize_arg = format!(
+            "hl.dsp.window.resize({{ x = {cell_w}, y = {cell_h}, window = \"{sel}\" }})"
+        );
+        let _ = run_hypr_dispatch(bin, &resize_arg);
+    }
+    if ok_count == 0 {
+        return Err(if last_err.is_empty() {
+            "Could not panel the Freebuff windows.".to_string()
+        } else {
+            format!("Could not panel the Freebuff windows: {last_err}")
+        });
+    }
+    Ok(format!(
+        "Paned {} Freebuff session(s) into a {}x{} grid.",
+        ok_count, cols, rows
+    ))
 }
 
 fn legacy_freebuff_state_path() -> PathBuf {
@@ -1332,9 +1943,7 @@ pub fn fbx_projects(registry_path: &Path) -> Vec<FbxProject> {
         let policy = field("policy");
         let home_pc = field("home_pc");
         let rec = records.iter().find(|r| {
-            (!id.is_empty()
-                && !r.project_id.is_empty()
-                && r.project_id.eq_ignore_ascii_case(&id))
+            (!id.is_empty() && !r.project_id.is_empty() && r.project_id.eq_ignore_ascii_case(&id))
                 || (!path.is_empty()
                     && !r.home_path.is_empty()
                     && norm_path_key(&r.home_path) == norm_path_key(&path))
@@ -1449,7 +2058,10 @@ mod tests {
             gh_link("ssh://git@github.com/me/demo.git"),
             "https://github.com/me/demo"
         );
-        assert_eq!(gh_link("https://gitlab.com/me/demo"), "https://gitlab.com/me/demo");
+        assert_eq!(
+            gh_link("https://gitlab.com/me/demo"),
+            "https://gitlab.com/me/demo"
+        );
         assert_eq!(gh_link(""), "");
     }
 
@@ -1501,7 +2113,10 @@ mod tests {
 
         let added = ensure_structure(dir, "fixme").unwrap();
         assert_eq!(added, vec!["TODO.md".to_string()]);
-        assert_eq!(fs::read_to_string(dir.join("README.md")).unwrap(), "custom readme\n");
+        assert_eq!(
+            fs::read_to_string(dir.join("README.md")).unwrap(),
+            "custom readme\n"
+        );
         assert!(checks(dir).all_ok());
 
         let _ = fs::remove_dir_all(&root);
@@ -1596,7 +2211,11 @@ mod tests {
         )
         .unwrap();
         let no = root.join("no.sh");
-        fs::write(&no, "#!/bin/sh\necho '  buffdeck-msg list   list targets'\n").unwrap();
+        fs::write(
+            &no,
+            "#!/bin/sh\necho '  buffdeck-msg list   list targets'\n",
+        )
+        .unwrap();
         for f in [&yes, &no] {
             let mut perms = fs::metadata(f).unwrap().permissions();
             use std::os::unix::fs::PermissionsExt;
@@ -1606,6 +2225,154 @@ mod tests {
         assert!(helper_supports_open_folder(&yes));
         assert!(!helper_supports_open_folder(&no));
         assert!(!helper_supports_open_folder(&root.join("missing.sh")));
+        // The helper can only open a folder while BuffDeck is running (ctl.env).
+        let ctl = root.join("ctl.env");
+        assert!(!buffdeck_can_open_folder(&yes, &ctl));
+        fs::write(&ctl, "port=1\n").unwrap();
+        assert!(buffdeck_can_open_folder(&yes, &ctl));
+        assert!(!buffdeck_can_open_folder(&no, &ctl));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pin_toggle_respects_the_limit_and_persists() {
+        let root = temp_root("pins");
+        let mut reg = Registry::load_from(root.clone());
+        let mut paths = Vec::new();
+        for name in ["one", "two", "three", "four", "five"] {
+            paths.push(reg.create_project(name).unwrap().path);
+        }
+        for p in paths.iter().take(MAX_PINNED) {
+            assert_eq!(reg.toggle_pin(p), Ok(true));
+        }
+        let err = reg.toggle_pin(&paths[MAX_PINNED]).unwrap_err();
+        assert!(err.contains("up to 4"), "unexpected error: {err}");
+        // Unpin one, then the fifth pin works.
+        assert_eq!(reg.toggle_pin(&paths[0]), Ok(false));
+        assert_eq!(reg.toggle_pin(&paths[MAX_PINNED]), Ok(true));
+        assert!(reg.toggle_pin("/no/such/project").is_err());
+        let reloaded = Registry::load_from(root.clone());
+        let pinned: Vec<&str> = reloaded
+            .projects
+            .iter()
+            .filter(|p| p.pinned)
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(pinned, vec!["five", "four", "three", "two"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hud_sessions_are_fresh_and_match_subfolders() {
+        let json = r##"{"version":1,"updatedAt":100000,"sessions":[
+            {"id":"fb-1","tmuxSession":"fb-1","pid":42,"project":"Work","title":"Opening Work","task":"fix the build","status":"working","statusLabel":"working","statusColor":"#FBBF24","statusIcon":"🟡","cwd":"/home/me/Work","accountLabel":"A1","accountColor":"#22D3EE","windowTitle":"🟡 [Work](Opening Work) → fix the build(A1)","windowAddress":"0xabc","workingSince":99000,"chatId":"c1"},
+            {"project":"lan-mouse","title":"F1 toggle","status":"done","cwd":"/home/me/Work/lan-mouse","accountLabel":"A2"}
+        ]}"##;
+        let fresh = parse_hud_sessions(json, 105000);
+        assert_eq!(fresh.len(), 2);
+        assert_eq!(fresh[0].title, "Opening Work");
+        assert_eq!(fresh[0].task, "fix the build");
+        assert_eq!(fresh[0].status_label, "working");
+        assert_eq!(fresh[0].status_color, "#FBBF24");
+        assert_eq!(fresh[0].account_color, "#22D3EE");
+        assert_eq!(fresh[0].window_address, "0xabc");
+        assert_eq!(fresh[0].pid, 42);
+        assert_eq!(fresh[0].working_since, 99000);
+        assert_eq!(fresh[1].status, "done");
+        assert!(
+            parse_hud_sessions(json, 200000).is_empty(),
+            "stale snapshot"
+        );
+        assert!(parse_hud_sessions("not json", 105000).is_empty());
+        let in_work = hud_sessions_for(&fresh, "/home/me/Work");
+        assert_eq!(in_work.len(), 2);
+        let in_lan = hud_sessions_for(&fresh, "/home/me/Work/lan-mouse");
+        assert_eq!(in_lan.len(), 1);
+        assert_eq!(in_lan[0].title, "F1 toggle");
+        assert!(hud_sessions_for(&fresh, "/home/me/Workshop").is_empty());
+        assert_eq!(parse_hex_color("#FBBF24"), Some(0xFBBF24));
+        assert_eq!(parse_hex_color("22d3ee"), Some(0x22D3EE));
+        assert_eq!(parse_hex_color("nope"), None);
+    }
+
+    #[test]
+    fn focus_hud_session_uses_lua_dispatch_and_title_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root("focus");
+        fs::create_dir_all(&root).unwrap();
+        let clients = root.join("clients.json");
+        fs::write(
+            &clients,
+            r#"[{"address":"0xaaa","title":"other","class":"foot","pid":1},{"address":"0xbbb","title":"🟡 [proj](Fix it) → task(A1)","class":"foot","pid":2}]"#,
+        )
+        .unwrap();
+        let write_script = |name: &str, log: &std::path::Path, lua_ok: bool| {
+            let script = root.join(name);
+            let body = if lua_ok {
+                format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = \"-j\" ] && [ \"$2\" = \"clients\" ]; then cat '{}'; exit 0; fi\nif [ \"$1\" = \"dispatch\" ]; then printf 'ok\\n'; exit 0; fi\nexit 1\n",
+                    log.display(),
+                    clients.display()
+                )
+            } else {
+                format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = \"-j\" ] && [ \"$2\" = \"clients\" ]; then cat '{}'; exit 0; fi\nif [ \"$1\" = \"dispatch\" ]; then case \"$2\" in hl.*) printf 'error\\n' >&2; exit 7;; *) printf 'ok\\n'; exit 0;; esac; fi\nexit 1\n",
+                    log.display(),
+                    clients.display()
+                )
+            };
+            fs::write(&script, body).unwrap();
+            let mut perms = fs::metadata(&script).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&script, perms).unwrap();
+            script
+        };
+        let log = root.join("calls.log");
+        let script = write_script("hyprctl", &log, true);
+        let session = HudSession {
+            id: "fb-1".into(),
+            tmux_session: "fb-1".into(),
+            pid: 20,
+            project: "proj".into(),
+            title: "Fix it".into(),
+            task: "task".into(),
+            status: "working".into(),
+            status_label: "working".into(),
+            status_color: "#FBBF24".into(),
+            status_icon: "🟡".into(),
+            account: "A1".into(),
+            account_color: "#22D3EE".into(),
+            cwd: "/tmp/proj".into(),
+            window_title: "🟡 [proj](Fix it) → task(A1)".into(),
+            window_address: "0xstale".into(),
+            working_since: 0,
+            chat_id: String::new(),
+        };
+        let msg = focus_hud_session_with(&script, &session).unwrap();
+        assert!(msg.contains("Fix it"), "{msg}");
+        let calls = fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("-j clients"), "{calls}");
+        assert!(
+            calls.contains("hl.dsp.focus({ window = \"address:0xbbb\" })"),
+            "{calls}"
+        );
+        // No window matches: clear error, no dispatch.
+        let ghost = HudSession {
+            window_address: "0xccc".into(),
+            window_title: "nope".into(),
+            title: "nope".into(),
+            ..session.clone()
+        };
+        let err = focus_hud_session_with(&script, &ghost).unwrap_err();
+        assert!(err.contains("not open"), "{err}");
+        // Classic fallback when the Lua dispatch fails (older Hyprland).
+        let log2 = root.join("calls2.log");
+        let old = write_script("hyprctl-old", &log2, false);
+        let msg = focus_hud_session_with(&old, &session).unwrap();
+        assert!(msg.contains("Fix it"), "{msg}");
+        let calls = fs::read_to_string(&log2).unwrap();
+        assert!(calls.contains("hl.dsp.focus"), "{calls}");
+        assert!(calls.contains("focuswindow address:0xbbb"), "{calls}");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1681,7 +2448,9 @@ mod tests {
         assert!(list.iter().any(|p| p.name == "Rails of UI"
             && p.path == a.to_string_lossy()
             && p.location == "local"));
-        assert!(list.iter().any(|p| p.name == "local-b" && p.location == "local"));
+        assert!(list
+            .iter()
+            .any(|p| p.name == "local-b" && p.location == "local"));
         assert!(list.iter().any(|p| p.name == "Cloud One"
             && p.path == cloud.to_string_lossy()
             && p.location == "cloud"));
@@ -1941,7 +2710,10 @@ mod tests {
         assert_eq!(missing.visits, 1);
         let dest_str = dest.to_string_lossy().to_string();
         let candidates = vec![(dest_str.clone(), "pid-move".to_string())];
-        assert_eq!(moved_path_for(&missing, &candidates), Some(dest_str.clone()));
+        assert_eq!(
+            moved_path_for(&missing, &candidates),
+            Some(dest_str.clone())
+        );
         let updated = reg.update_project_path(&missing.path, &dest_str).unwrap();
         assert_eq!(updated.path, dest_str);
         assert_eq!(updated.visits, 1);
@@ -1994,7 +2766,9 @@ mod tests {
             .clone();
         assert!(!new_entry.missing);
         assert_eq!(new_entry.project_id, "pid-merge");
-        let merged = reg2.update_project_path(&old_missing.path, &new_entry.path).unwrap();
+        let merged = reg2
+            .update_project_path(&old_missing.path, &new_entry.path)
+            .unwrap();
         assert_eq!(merged.path, new_entry.path);
         assert_eq!(merged.name, "newname");
         assert_eq!(merged.visits, 2);

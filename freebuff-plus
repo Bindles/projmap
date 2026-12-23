@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Freebuff Plus: lightweight reader for Freebuff CLI chats.
+
+Reads the Freebuff HUD snapshot and enriches it with chat/project detail.
+Writes a deduped, compact snapshot that ProjMap reads as the Freebuff Plus
+layer. Does not touch the default Freebuff CLI.
+"""
+import json, os, time, pathlib, re
+
+HUD = os.environ.get("FREEBUFF_HUD_STATE") or os.path.expanduser(
+    "~/.local/state/freebuff-hud/status.json")
+OUT = os.environ.get("FREEBUFF_PLUS_STATE") or os.path.expanduser(
+    "~/.local/state/freebuff-plus/status.json")
+MANICODE = os.path.expanduser("~/.config/manicode/projects")
+
+def load(path):
+    try:
+        return json.load(open(path))
+    except Exception:
+        return None
+
+snap = load(HUD)
+if not snap:
+    raise SystemExit("no HUD snapshot")
+
+now_ms = int(time.time() * 1000)
+updated = snap.get("updatedAt", 0)
+if not updated or (now_ms - updated) > 15000 or updated > now_ms + 5000:
+    raise SystemExit("HUD snapshot stale")
+
+def norm(t):
+    return re.sub(r"\s+", " ", (t or "").strip().lower())
+
+# Enrich from manicode chat folders.
+chat_meta = {}
+root = pathlib.Path(MANICODE)
+if root.exists():
+    for proj_dir in root.iterdir():
+        if not proj_dir.is_dir():
+            continue
+        chats_dir = proj_dir / "chats"
+        if not chats_dir.exists():
+            continue
+        for chat_dir in chats_dir.iterdir():
+            if not chat_dir.is_dir():
+                continue
+            cid = chat_dir.name
+            # try read a project name from README/cargo if missing
+            title = ""
+            msg_file = chat_dir / "chat-messages.json"
+            if msg_file.exists():
+                try:
+                    msgs = json.load(open(msg_file))
+                    for m in msgs:
+                        if m.get("variant") == "user" and m.get("content"):
+                            title = m["content"][:80]
+                            break
+                except Exception:
+                    pass
+            chat_meta[cid] = {"project": proj_dir.name, "title": title}
+
+# Build enriched, deduped sessions.
+seen = set()
+out_sessions = []
+for s in snap.get("sessions", []):
+    cid = s.get("chatId", "")
+    meta = chat_meta.get(cid, {})
+    project = s.get("project") or meta.get("project", "")
+    title = s.get("title") or meta.get("title", "")
+    cwd = s.get("cwd", "")
+    key = (cwd, norm(title) or cid)
+    if key in seen:
+        continue
+    seen.add(key)
+    row = dict(s)
+    if project:
+        row["project"] = project
+    if title:
+        row["title"] = title
+    out_sessions.append(row)
+
+out = {"version": 1, "updatedAt": now_ms, "sessions": out_sessions}
+os.makedirs(os.path.dirname(OUT), exist_ok=True)
+json.dump(out, open(OUT, "w"))
+print(f"wrote {len(out_sessions)} sessions to {OUT}")

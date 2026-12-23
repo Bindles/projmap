@@ -25,6 +25,10 @@
 - [x] BuffDeck compatibility step 1: honor BUFFDECK_HOME and BUFFDECK_DESKTOP_HOME; read .freebuff/project-id read-only (see BUFFDECK.md).
 - [x] BuffDeck compatibility step 2: read local BuffDeck status (buffdeck --fleet-json) and show one session line on the project page (needs buffdeck on PATH or PROJMAP_BUFFDECK_BIN).
 - [x] BuffDeck compatibility step 3: New chat hands off to BuffDeck when its helper supports open-folder, with foot fallback; BuffDeck agent asked for the helper.
+- [x] BuffDeck agent: `buffdeck-msg open-folder <folder>` is in the helper (Dec 21); ProjMap now requires BuffDeck to be running (`ctl.env`) and falls back to foot + freebuff if `open-folder` fails (so `~/Work` New chat opens).
+- [x] Pin up to 4 apps (`☆ Pin` / `★ Unpin` on cards, project page, tile pane; saved in the map file); a detailed **PINNED APPS** section at the top of the home view shows per-project status, whether it is being developed now (live Freebuff HUD chats, recent commits), last commit, 14-day activity, setup, TODO, health and actions. Live state refreshes every 5 s.
+- [x] Live Freebuff sessions: show every current HUD session for a project (home view, pinned cards, tile panes, project cards and project page) and click a row to bring that session's Hyprland window to the front (`hl.dsp.focus` Lua dispatch with `focuswindow` fallback, closed-window errors in the status bar).
+- [x] mPOWER: pull a chat no matter what (pid/title fallback + launch replacement), Panel all into an even grid up to 6 ways on the current workspace, smaller default window, standalone magic.sh. See SPEC.md.
 - [x] Follow moved folders: store `.freebuff/project-id` in the map and offer **Update path** when the same id is found at a new folder (never auto-move).
 - [x] Optional: read Bufferx registry + live-copy records read-only (`registry.json`, `live-copy/*.json`) and show `home PC` / `policy` / `live copy` on the project page (match by project-id or path).
 - [ ] BuffDeck agent: add `buffdeck-msg open-folder <folder>` to the helper. `buffdeck` is now on PATH (verified Dec 17), but `buffdeck-msg help` still has no `open-folder`, so ProjMap keeps the foot fallback.

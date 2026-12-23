@@ -8,7 +8,7 @@ Detailed handoff for the next dev session. Read this before you change code.
 - Website: https://bindles.github.io/projmap/ (GitHub Pages from `docs/`).
 - Release: v1.0.0 with a Linux x86_64 tarball (v0.2.0 was before it).
 - Build: `cargo build --release` is clean (no warnings), clippy clean.
-- Tests: `cargo test --release` -> 31 pass (25 in `projects.rs`, 6 in `stats.rs`).
+- Tests: `cargo test --release` -> 34 pass (28 in `projects.rs`, 6 in `stats.rs`).
 - Binary: `~/Projects/projmap/target/release/projmap`.
 - Launcher: `~/.local/share/applications/projmap.desktop`.
 - GUI was checked with `grim` screenshots at 1240x1100 and 1040x860.
@@ -17,6 +17,59 @@ Detailed handoff for the next dev session. Read this before you change code.
 
 ## What changed in the latest rounds
 
+- Live Freebuff focus (Dec 21):
+  - `HudSession` keeps `id`, `tmuxSession`, `pid`, `task`, `statusLabel`,
+    `statusColor`, `statusIcon`, `accountColor`, `windowTitle`,
+    `windowAddress`, `workingSince` and `chatId` from the HUD snapshot.
+  - `parse_hypr_clients` reads `hyprctl -j clients`; `window_address_for`
+    picks the snapshot address if that client still exists, else a client
+    with the same `windowTitle`, else a title containing
+    `[Project](Chat title)`. `focus_hud_session_with` / `focus_hud_session`
+    run `hyprctl dispatch 'hl.dsp.focus({ window = "address:0x…" })'`
+    (Hyprland 0.57 Lua dispatch) and fall back to the old
+    `focuswindow address:` form. `PROJMAP_HYPRCTL_BIN` overrides `hyprctl`.
+  - `live_session_row` is clickable and appears in a global **LIVE FREEBUFF**
+    section on the home view, pinned cards (up to 2), tile panes (up to 2)
+    and a **FREEBUFF SESSIONS NOW** card on the project page (all sessions
+    whose cwd is the folder or inside it). Project cards show a live count
+    line. Status bar reports focus success or a closed-window error.
+  - Tests: `focus_hud_session_uses_lua_dispatch_and_title_fallback`; the HUD
+    parse test checks the new fields, color parsing and subfolder matching.
+  - Checked on screen in a temp root (home view and project page, sample HUD
+    snapshot). The Lua `hl.dsp.focus` command was checked with real
+    `hyprctl`; the row click path is covered by the fake-hyprctl unit test,
+    not by a mouse click.
+- Pinned apps + Work open fix (Dec 21):
+  - `Project.pinned` (`#[serde(default)]`) is saved in `.projmap.json`;
+    `MAX_PINNED = 4`. `Registry::toggle_pin(path)` pins/unpins and returns
+    `"You can pin up to 4 apps. Unpin one first."` past the limit;
+    `load_from` clamps pins to 4 if the map file was edited by hand.
+  - Home view: a **PINNED APPS** section at the top shows one detailed
+    `pinned_card` per pinned app (health ring, status, Development state,
+    last commit, 14-day activity, branch/files/lines/commits/languages,
+    TODO, uncommitted changes, setup checks, live Freebuff HUD chat titles,
+    BuffDeck line, Open page / New chat / Terminal buttons). With no pins a
+    compact hint row shows how to pin. Cards have a `☆ Pin` / `★ Unpin`
+    button (`cx.stop_propagation()` so the card does not open); the same
+    button is on the project page and tile pane. Quick jump sorts pinned
+    apps first.
+  - Live state: `freebuff_hud_sessions()` reads
+    `$XDG_STATE_HOME/freebuff-hud/status.json` else
+    `~/.local/state/freebuff-hud/status.json` (same as the HUD widget); a
+    snapshot older than 15 s is ignored. `hud_sessions_for(folder)` matches
+    cwd equal to the folder or inside it. `poll_live` runs every 5 s via a
+    detached GPUI task (HUD sessions, BuffDeck running state and fleet
+    sessions) and calls `cx.notify()` only when something changed.
+  - **New chat opens Work again**: `buffdeck_supports_open_folder()` now
+    also needs `ctl.env` in the BuffDeck home (`buffdeck_can_open_folder`);
+    `launch_chat` re-checks this, runs `buffdeck-msg open-folder` with a
+    pipe-free `Command` (not detached), and falls back to
+    `foot -D <folder> -e freebuff` if the helper exits non-zero. Root cause
+    was the helper printing `open-folder` in its help while BuffDeck was
+    stopped; the detached helper failed silently and no chat opened.
+  - Tests: `pin_toggle_respects_the_limit_and_persists`,
+    `hud_sessions_are_fresh_and_match_subfolders`, plus the `ctl.env` check
+    in `open_folder_is_detected_from_the_helper_help`.
 - Completion tasks (Dec 17):
   - Bufferx read-only line on the project page: reads `registry.json` and
     `live-copy/*.json` from `PROJMAP_FBX_DIR` / `$XDG_CONFIG_HOME/fbx` /
@@ -30,8 +83,9 @@ Detailed handoff for the next dev session. Read this before you change code.
     **Update path** button on the project page (`update_project_path`).
     Visits stay, a duplicate entry is merged, and no file moves on disk.
   - BuffDeck helper check on Dec 17: `buffdeck` is on PATH, but
-    `buffdeck-msg help` still has no `open-folder`, so the handoff stays
-    blocked on the BuffDeck agent. ProjMap keeps the foot + freebuff fallback.
+    `buffdeck-msg help` still had no `open-folder` then; it lists
+    `open-folder` now (Dec 21). The handoff also needs `ctl.env` (BuffDeck
+    running) and falls back to foot + freebuff when it fails.
   - Checked in private headless sway at 1240x1000 with a test root and a
     fake Bufferx registry: the demo page showed
     `Bufferx · home PC: LEGIONPC · policy: exclusive · live copy: LEGIONPC`;
@@ -218,10 +272,12 @@ Detailed handoff for the next dev session. Read this before you change code.
   read `moved_links` (rebuilt on load/refresh from project ids) and show
   **Update path** when a folder with the same project id exists elsewhere.
 - BuffDeck handoff: `buffdeck_supports_open_folder()` checks
-  `buffdeck-msg help` for `open-folder`. If true, New chat shows
-  **Chat in BuffDeck** and runs `buffdeck-msg open-folder <folder>`
-  detached; else it runs `foot -D <folder> -e freebuff` as before.
-  Env: `BUFFDECK_HOME`, `PROJMAP_BUFFDECK_BIN`, `BUFFDECK_DESKTOP_HOME`.
+  `buffdeck-msg help` for `open-folder` AND that `<buffdeck_home>/ctl.env`
+  exists (BuffDeck running). If true, New chat shows **Chat in BuffDeck**
+  and runs `buffdeck-msg open-folder <folder>`, waiting for its exit status.
+  If that fails, or when BuffDeck is closed, it runs
+  `foot -D <folder> -e freebuff`. Env: `BUFFDECK_HOME`,
+  `PROJMAP_BUFFDECK_BIN`, `BUFFDECK_DESKTOP_HOME`.
 - Search (`/`): filters cards by name; spaces allowed.
 - Keys: `/`, `Ctrl+K`, `Ctrl+P`, `Ctrl+N`, `Ctrl+O`, `Ctrl+R`,
   `Enter`, `Esc`, `?`.
@@ -279,10 +335,11 @@ the project page. It never removes it (the old strip tool is gone).
 
 1. **Visual check with the user.** Ask for a screenshot or report of anything
    that looks off at their window size or theme. Fix what they see.
-2. **BuffDeck open-folder contract.** Ask the BuffDeck agent for
-   `buffdeck-msg open-folder <folder>` (and a way to see live session
-   status locally) so Chat in BuffDeck works end to end. `buffdeck` is on
-   PATH now; the helper still has no `open-folder` (checked Dec 17).
+2. **BuffDeck open-folder contract.** `buffdeck-msg open-folder <folder>`
+   is in the helper now; ProjMap needs BuffDeck running (`ctl.env`) and has
+   the foot + freebuff fallback. Live BuffDeck session status comes from
+   `buffdeck --fleet-json`; Freebuff CLI chat status comes from the HUD
+   snapshot.
 3. **Size display is built.** Show sizes gives per-folder and total size,
    read-only. Any delete/cleanup helper stays out unless the user asks.
 4. **Palette extras.** Quick jump already matches names and full paths.
