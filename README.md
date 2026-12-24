@@ -23,18 +23,24 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   the **name first and biggest**, a health ring, a plain status ("Active
   this week", "Uncommitted changes", "No git repo", "Needs setup",
   "Resting"), the next step, a branch line (branch with ahead/behind and
-  uncommitted changes), a stale warning when the repo has no commits in the
-  last 30 days, a small 14-day activity chart, and key numbers. Each card
-  also shows the real signal we have for it: visits, live Freebuff chats and
-  commits in the last 7 days.
-- **Most worked on and recent work**: the sort pills are Name, Health,
-  Recent and **Most worked on** (weighted recent commits, active days and
-  visits). The home header shows how much work happened in the last 7 and 30
-  days: commits, active days and projects touched.
-- **Token use**: Freebuff Desktop does not store token or cost totals per
-  project on this PC (checked `state.json`, `local-projects/` and the project
-  chat databases), so ProjMap says that plainly and shows visits, live chats
-  and recent activity instead. It never invents token or cost numbers.
+  uncommitted changes), the last commit age (with a stale warning when the
+  repo has no commits in the last 30 days), a small 14-day activity chart,
+  and key numbers. Each card also shows the real signal we have for it:
+  visits, live Freebuff chats, commits in the last 7 days and token totals
+  when the Freebuff CLI logs have them.
+- **Most worked on and recent work**: the home cards use **Most worked on**
+  first by default (weighted recent commits, active days and visits), with a
+  `#1`, `#2`, `#3` rank mark on the cards. The other sort pills are Name,
+  Health and Recent. The home header shows how much work happened in the
+  last 7 and 30 days: commits, active days and projects touched.
+- **Token use**: Freebuff CLI chat logs (`~/.config/manicode/projects/`,
+  or `PROJMAP_MANICODE_DIR`) store real `input_tokens`, `cached_input_tokens`
+  and `output_tokens` on each "Conversation summary completed" event. ProjMap
+  reads those read-only, matches folders to projects by folder name or
+  project id, and shows the total on the home header, cards, pinned cards
+  and the detail row. It labels them plainly as summary calls only, not all
+  chat use, because Freebuff Desktop stores no token totals. When no counts
+  exist, it says so. It never invents numbers.
 - **Detail view**: press `Enter` on the highlighted card, click a card, or
   click **Details** to open the full picture for a project in plain words:
   full path, remote and GitHub link, branch, ahead/behind, uncommitted
@@ -276,5 +282,7 @@ MIT. See [LICENSE](LICENSE).
 - Freebuff Desktop cloud projects are listed nowhere in the map on
   purpose: their code is not on this machine.
 - Token and cost totals: Freebuff Desktop on this PC has no token or cost
-  fields in `state.json`, `local-projects/` or the chat database files, so
-  ProjMap shows visits, live chats and recent activity instead.
+  fields in `state.json`, `local-projects/` or the chat database files.
+  Real token counts come from Freebuff CLI chat logs and cover summary calls
+  only, as labeled in the app. Freebuff CLI projects with no matching folder
+  in the map are not counted.

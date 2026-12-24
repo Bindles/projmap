@@ -17,6 +17,31 @@ Detailed handoff for the next dev session. Read this before you change code.
 
 ## What changed in the latest rounds
 
+- Home clarity pass (Dec 24):
+  - Default home sort is now **Most worked on** (sort pill order: Most
+    worked on, Name, Health, Recent). Cards in that sort show a `#1`/`#2`
+    rank mark; the top card is cyan, ranks 2-3 purple.
+  - New read-only token reader in `src/projects.rs`: `TokenUsage`, `manicode_dir()`
+    (`PROJMAP_MANICODE_DIR`, else `$XDG_CONFIG_HOME/manicode/projects`, else
+    `~/.config/manicode/projects`), `token_usage_in_dir`, `token_usage_many`.
+    It reads `chats/*/log.jsonl` for "Conversation summary" events that carry
+    `input_tokens`/`cached_input_tokens`/`output_tokens` (real data only; no
+    invented numbers). Matched to projects by folder name or `project_id`.
+    Cached in app state at startup and on `recompute_stats` (Ctrl+R); the
+    draw loop does not scan logs.
+  - Header shows the real total (19.0M tokens across mapped projects on this
+    PC, 111 summary calls in 24 chats) and labels it as summary calls only.
+    Cards, pinned cards and the detail **Token use** row show per-project
+    totals; the old note stays when no counts exist.
+  - Cards always show `Last commit <age>`; the stale warning still shows
+    for repos with no commits in 30 days.
+  - Empty filtered state has a **Clear search** button.
+  - Tests: `token_usage_reads_summary_calls_only`,
+    `human_tokens_is_short_and_plain` (43 pass total).
+  - Checked on screen on Wayland/Hyprland at 1100x734 with a temp
+    `PROJMAP_ROOT` fixture: header token line, sort row and `#1`/`#2` rank
+    cards. The detail view and pinned-card token rows were not viewed on
+    screen.
 - At-a-glance cards (Dec 23):
   - Card names are `text_xl` and first in the card header; pinned cards get a
     yellow ★ next to the name and sort before other cards in every sort.

@@ -892,6 +892,17 @@ pub fn human_count(n: u64) -> String {
     }
 }
 
+/// Short token count for cards and headers: 241.0k, 17.2M.
+pub fn human_tokens(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
 pub fn fun_line(name: &str, stats: &ProjectStats) -> String {
     if !stats.is_repo {
         return "No git repo yet. Press Fix structure to start one.".into();
@@ -945,6 +956,14 @@ mod tests {
         assert_eq!(count_lines(b"a\nb\n"), 2);
         assert_eq!(count_lines(b"a\nb"), 2);
         assert_eq!(count_lines(b""), 0);
+    }
+
+    #[test]
+    fn human_tokens_is_short_and_plain() {
+        assert_eq!(human_tokens(0), "0");
+        assert_eq!(human_tokens(950), "950");
+        assert_eq!(human_tokens(241_040), "241.0k");
+        assert_eq!(human_tokens(17_176_974), "17.2M");
     }
 
     #[test]

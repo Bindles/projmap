@@ -3,7 +3,7 @@
 //! does not depend on any login, account or tool config.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -2063,6 +2063,198 @@ pub fn fbx_line_for(
         None
     } else {
         Some(format!("Bufferx · {}", parts.join(" · ")))
+    }
+}
+
+/// Token totals from Freebuff CLI (manicode) chat log summary calls.
+/// The logs store `input_tokens`, `cached_input_tokens` and `output_tokens`
+/// only on "Conversation summary completed" events. These are real numbers
+/// for summary calls, not for the whole chat.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TokenUsage {
+    pub input_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub output_tokens: u64,
+    pub calls: u64,
+    pub chats: u64,
+    /// Newest log file time for this project (unix seconds, 0 when unknown).
+    pub last_ts: u64,
+}
+
+impl TokenUsage {
+    pub fn total(&self) -> u64 {
+        self.input_tokens + self.output_tokens
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.calls == 0
+    }
+
+    pub fn merge(&mut self, other: &TokenUsage) {
+        self.input_tokens += other.input_tokens;
+        self.cached_input_tokens += other.cached_input_tokens;
+        self.output_tokens += other.output_tokens;
+        self.calls += other.calls;
+        self.chats += other.chats;
+        self.last_ts = self.last_ts.max(other.last_ts);
+    }
+}
+
+/// Freebuff CLI (manicode) chat log folder. `PROJMAP_MANICODE_DIR` overrides it.
+pub fn manicode_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("PROJMAP_MANICODE_DIR") {
+        if !d.trim().is_empty() {
+            return PathBuf::from(d);
+        }
+    }
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".config")
+        });
+    base.join("manicode").join("projects")
+}
+
+/// Read token totals from every chat log under one manicode project folder.
+/// Only summary-completion events with real token fields are counted.
+pub fn token_usage_in_dir(dir: &Path) -> TokenUsage {
+    let mut out = TokenUsage::default();
+    let chats_dir = dir.join("chats");
+    let Ok(chats) = fs::read_dir(&chats_dir) else {
+        return out;
+    };
+    for chat in chats.flatten() {
+        let log = chat.path().join("log.jsonl");
+        let Ok(text) = fs::read_to_string(&log) else {
+            continue;
+        };
+        let calls_before = out.calls;
+        for line in text.lines() {
+            if !line.contains("\"input_tokens\"") {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            let msg = value.get("msg").and_then(|m| m.as_str()).unwrap_or("");
+            if !msg.starts_with("Conversation summary") {
+                continue;
+            }
+            let Some(data) = value.get("data") else {
+                continue;
+            };
+            let Some(input) = data.get("input_tokens").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            out.input_tokens += input;
+            out.cached_input_tokens += data
+                .get("cached_input_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            out.output_tokens += data
+                .get("output_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            out.calls += 1;
+        }
+        if out.calls > calls_before {
+            out.chats += 1;
+            if let Ok(meta) = fs::metadata(&log) {
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(secs) = modified.duration_since(UNIX_EPOCH) {
+                        out.last_ts = out.last_ts.max(secs.as_secs());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Token use per project path, matched by folder name or project id.
+/// Only reads local Freebuff CLI chat logs; nothing is written.
+pub fn token_usage_many(projects: &[Project], manicode: &Path) -> HashMap<String, TokenUsage> {
+    let mut out: HashMap<String, TokenUsage> = HashMap::new();
+    let Ok(rd) = fs::read_dir(manicode) else {
+        return out;
+    };
+    let mut dirs: HashMap<String, PathBuf> = HashMap::new();
+    for ent in rd.flatten() {
+        let path = ent.path();
+        if path.is_dir() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                dirs.insert(name.to_string(), path);
+            }
+        }
+    }
+    for p in projects {
+        let base = Path::new(&p.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        let mut usage = TokenUsage::default();
+        for key in [base, p.project_id.as_str()] {
+            if key.is_empty() {
+                continue;
+            }
+            if let Some(dir) = dirs.get(key) {
+                usage.merge(&token_usage_in_dir(dir));
+            }
+        }
+        if !usage.is_empty() {
+            out.insert(p.path.clone(), usage);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::*;
+
+    #[test]
+    fn token_usage_reads_summary_calls_only() {
+        let root = std::env::temp_dir().join(format!(
+            "projmap-tokens-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let chat = root
+            .join("manicode")
+            .join("projmap")
+            .join("chats")
+            .join("c1");
+        fs::create_dir_all(&chat).unwrap();
+        let log = chat.join("log.jsonl");
+        let lines = [
+            "{\"msg\":\"Start step\",\"data\":{\"contextTokenCount\":100}}",
+            "{\"msg\":\"Conversation summary completed\",\"data\":{\"input_tokens\":1000,\"cached_input_tokens\":900,\"output_tokens\":50}}",
+            "{\"msg\":\"Conversation summary completed\",\"data\":{\"input_tokens\":500,\"cached_input_tokens\":400,\"output_tokens\":25}}",
+            "not json with \"input_tokens\"",
+        ];
+        fs::write(&log, lines.join("\n")).unwrap();
+        let dir = root.join("manicode").join("projmap");
+        let usage = token_usage_in_dir(&dir);
+        assert_eq!(usage.calls, 2);
+        assert_eq!(usage.chats, 1);
+        assert_eq!(usage.input_tokens, 1500);
+        assert_eq!(usage.cached_input_tokens, 1300);
+        assert_eq!(usage.output_tokens, 75);
+        assert_eq!(usage.total(), 1575);
+        assert!(usage.last_ts > 0);
+        let projects = vec![Project {
+            name: "projmap".into(),
+            path: "/tmp/elsewhere/projmap".into(),
+            ..Default::default()
+        }];
+        let many = token_usage_many(&projects, &root.join("manicode"));
+        assert_eq!(many.values().next().unwrap().total(), 1575);
+        let _ = fs::remove_dir_all(&root);
     }
 }
 

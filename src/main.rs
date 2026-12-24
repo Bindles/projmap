@@ -13,13 +13,14 @@ use projects::{
     buffdeck_supports_open_folder, ensure_structure, fbx_line_for, fbx_projects, fbx_registry_path,
     freebuff_desktop_status, freebuff_live_sessions, freebuff_lock, freebuff_projects,
     freebuff_state_path, git_detail, group_hud_sessions, hud_sessions_for, make_first_commit,
-    moved_path_for, BuffdeckSession, FbxProject, FreebuffProject, GitDetail, HudSession, Registry,
-    MAX_PINNED,
+    manicode_dir, moved_path_for, token_usage_many, BuffdeckSession, FbxProject, FreebuffProject,
+    GitDetail, HudSession, Registry, TokenUsage, MAX_PINNED,
 };
 use stats::{
-    dir_size, empty_project_stats, fun_line, health_breakdown, human_bytes, human_count, is_stale,
-    lang_color, measure_dirs_many, most_worked_score, now_secs, project_stats, project_stats_many,
-    rank_color, relative_time, work_summary, LangSlice, ProjectStats,
+    dir_size, empty_project_stats, fun_line, health_breakdown, human_bytes, human_count,
+    human_tokens, is_stale, lang_color, measure_dirs_many, most_worked_score, now_secs,
+    project_stats, project_stats_many, rank_color, relative_time, work_summary, LangSlice,
+    ProjectStats,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -1230,6 +1231,7 @@ fn pinned_card(
     s: ProjectStats,
     hud: Vec<HudSession>,
     deck_line: Option<String>,
+    token_use: Option<TokenUsage>,
     cx: &mut Context<ProjMapApp>,
 ) -> Div {
     let name = p.name.clone();
@@ -1515,6 +1517,26 @@ fn pinned_card(
                     .child(deck_line.unwrap_or_default()),
             )
         })
+        .when(token_use.as_ref().is_some_and(|t| !t.is_empty()), |this| {
+            let t = token_use.unwrap_or_default();
+            this.child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_xs()
+                    .text_color(rgb(ACCENT))
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .child(format!(
+                        "Tokens: {} (input + output) · {} summary call{} in {} chat{} · Freebuff CLI logs",
+                        human_tokens(t.total()),
+                        t.calls,
+                        if t.calls == 1 { "" } else { "s" },
+                        t.chats,
+                        if t.chats == 1 { "" } else { "s" }
+                    )),
+            )
+        })
         .child(
             div()
                 .flex()
@@ -1567,6 +1589,8 @@ struct ProjMapApp {
     fbx: Vec<FbxProject>,
     /// Missing map path -> folder that now has the same project id.
     moved_links: HashMap<String, String>,
+    /// Read-only token totals from Freebuff CLI chat log summary calls.
+    tokens: HashMap<String, TokenUsage>,
     celebrate: Option<String>,
     create_error: Option<String>,
     add_error: Option<String>,
@@ -1595,6 +1619,7 @@ impl ProjMapApp {
         let deck_sessions = buffdeck_bin()
             .map(|b| buffdeck_sessions(&b))
             .unwrap_or_default();
+        let tokens = token_usage_many(&registry.projects, &manicode_dir());
         let mut app = Self {
             registry,
             selected: None,
@@ -1604,7 +1629,8 @@ impl ProjMapApp {
             new_name: String::new(),
             searching: false,
             query: String::new(),
-            sort: SortMode::Recent,
+            sort: SortMode::MostWorked,
+            tokens,
             palette: false,
             palette_query: String::new(),
             palette_idx: 0,
@@ -1743,6 +1769,7 @@ impl ProjMapApp {
             .map(|p| p.path.clone())
             .collect();
         self.stats = project_stats_many(&paths);
+        self.tokens = token_usage_many(&self.registry.projects, &manicode_dir());
     }
 
     fn empty_stats() -> ProjectStats {
@@ -4139,7 +4166,20 @@ impl Render for ProjMapApp {
                         .child(detail_row("Disk size", disk_line, TEXT))
                         .child(detail_row(
                             "Token use",
-                            "Not stored by Freebuff Desktop on this PC. Showing visits, live chats and recent activity instead.".to_string(),
+                            match self.tokens.get(&path_str) {
+                                Some(t) if !t.is_empty() => format!(
+                                    "{} tokens (input + output) · {} input ({} cached) · {} output · {} summary call{} in {} chat{} · Freebuff CLI chat logs",
+                                    human_tokens(t.total()),
+                                    human_count(t.input_tokens),
+                                    human_count(t.cached_input_tokens),
+                                    human_count(t.output_tokens),
+                                    t.calls,
+                                    if t.calls == 1 { "" } else { "s" },
+                                    t.chats,
+                                    if t.chats == 1 { "" } else { "s" }
+                                ),
+                                _ => "No token counts in Freebuff CLI logs for this project. Freebuff Desktop stores no token totals. Showing visits, live chats and recent activity instead.".to_string(),
+                            },
                             DIM,
                         ))
                         .child(detail_row("Real signal", signal_line, PURPLE));
@@ -4373,12 +4413,31 @@ impl Render for ProjMapApp {
                                     count_word(work.projects_30d, "project touched"),
                                 )),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(DIM))
-                                .child("Token use: Freebuff Desktop does not store token or cost totals on this PC. Showing visits, chats and recent activity instead."),
-                        ),
+                        .child({
+                            let mut total_tokens = TokenUsage::default();
+                            for t in self.tokens.values() {
+                                total_tokens.merge(t);
+                            }
+                            if total_tokens.is_empty() {
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(DIM))
+                                    .child("Token use: no Freebuff CLI chat logs with token counts on this PC. Freebuff Desktop stores no token totals. Showing visits, chats and recent activity instead.")
+                            } else {
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_xs()
+                                    .text_color(rgb(ACCENT))
+                                    .child(format!(
+                                        "Token use: {} tokens (input + output) from {} Freebuff CLI summary call{} in {} chat{}. Summary calls only, not all chat use.",
+                                        human_tokens(total_tokens.total()),
+                                        total_tokens.calls,
+                                        if total_tokens.calls == 1 { "" } else { "s" },
+                                        total_tokens.chats,
+                                        if total_tokens.chats == 1 { "" } else { "s" }
+                                    ))
+                            }
+                        }),
                 )
                 .child(
                     div()
@@ -4412,10 +4471,10 @@ impl Render for ProjMapApp {
                 .gap_2()
                 .child(label("SORT"));
             for (id, mode) in [
+                ("sort-worked", SortMode::MostWorked),
                 ("sort-name", SortMode::Name),
                 ("sort-health", SortMode::Health),
                 ("sort-recent", SortMode::Recent),
-                ("sort-worked", SortMode::MostWorked),
             ] {
                 let active = self.sort == mode;
                 sort_row = sort_row.child(
@@ -4497,7 +4556,21 @@ impl Render for ProjMapApp {
                                     this.start_create(window, cx)
                                 }),
                             ))
-                        }),
+                        })
+                        .when(
+                            !projects.is_empty() && !self.query.trim().is_empty(),
+                            |this| {
+                                this.child(
+                                    action_plain("empty-clear-search", "Clear search").on_click(
+                                        cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.query.clear();
+                                            this.searching = false;
+                                            cx.notify();
+                                        }),
+                                    ),
+                                )
+                            },
+                        ),
                 );
             }
 
@@ -4540,7 +4613,7 @@ impl Render for ProjMapApp {
                 });
                 let git_state = card_git_state(&st);
                 let stale = !p.missing && is_stale(&st, now);
-                let signal_line = format!(
+                let mut signal_line = format!(
                     "{} visit{} · {} live chat{} · {} in 7d",
                     p.visits,
                     if p.visits == 1 { "" } else { "s" },
@@ -4548,6 +4621,23 @@ impl Render for ProjMapApp {
                     if live_here.len() == 1 { "" } else { "s" },
                     count_word(st.commits_7d, "commit")
                 );
+                let token_use = self.tokens.get(&p.path).cloned().unwrap_or_default();
+                if !token_use.is_empty() {
+                    signal_line.push_str(&format!(
+                        " · {} tokens in {} summary call{}",
+                        human_tokens(token_use.total()),
+                        token_use.calls,
+                        if token_use.calls == 1 { "" } else { "s" }
+                    ));
+                }
+                let show_rank = self.sort == SortMode::MostWorked;
+                let rank_color_now = if idx == 0 {
+                    ACCENT
+                } else if idx < 3 {
+                    PURPLE
+                } else {
+                    DIM
+                };
                 grid = grid.child(
                     div()
                         .id(("card", idx))
@@ -4586,6 +4676,24 @@ impl Render for ProjMapApp {
                                                 .items_center()
                                                 .gap_1()
                                                 .min_w_0()
+                                                .when(show_rank, |this| {
+                                                    this.child(
+                                                        div()
+                                                            .px_1()
+                                                            .rounded_md()
+                                                            .bg(rgb(if idx == 0 {
+                                                                SELECTED
+                                                            } else {
+                                                                SIDEBAR
+                                                            }))
+                                                            .font_family(MONO_FONT)
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(rgb(rank_color_now))
+                                                            .flex_none()
+                                                            .child(format!("#{}", idx + 1)),
+                                                    )
+                                                })
                                                 .when(is_pinned, |this| {
                                                     this.child(
                                                         div()
@@ -4679,6 +4787,19 @@ impl Render for ProjMapApp {
                                     .truncate()
                                     .child(format!(
                                         "Stale · last commit {}",
+                                        relative_time(st.last_commit_ts)
+                                    )),
+                            )
+                        })
+                        .when(!stale && st.last_commit_ts > 0, |this| {
+                            this.child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_xs()
+                                    .text_color(rgb(DIM))
+                                    .truncate()
+                                    .child(format!(
+                                        "Last commit {}",
                                         relative_time(st.last_commit_ts)
                                     )),
                             )
@@ -4815,7 +4936,16 @@ impl Render for ProjMapApp {
                         .unwrap_or_else(Self::empty_stats);
                     let hud = hud_sessions_for(&self.hud, &pp.path);
                     let deck_line = buffdeck_line_for(&self.deck_sessions, &pp.path);
-                    rows = rows.child(pinned_card(idx, pp.clone(), pst, hud, deck_line, cx));
+                    let token_use = self.tokens.get(&pp.path).cloned();
+                    rows = rows.child(pinned_card(
+                        idx,
+                        pp.clone(),
+                        pst,
+                        hud,
+                        deck_line,
+                        token_use,
+                        cx,
+                    ));
                 }
                 pinned_section = pinned_section
                     .child(
