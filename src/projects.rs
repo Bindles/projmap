@@ -79,7 +79,7 @@ pub struct GitInfo {
     pub branches: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Checks {
     pub readme: bool,
     pub agents: bool,
@@ -2070,7 +2070,7 @@ pub fn fbx_line_for(
 /// The logs store `input_tokens`, `cached_input_tokens` and `output_tokens`
 /// only on "Conversation summary completed" events. These are real numbers
 /// for summary calls, not for the whole chat.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenUsage {
     pub input_tokens: u64,
     pub cached_input_tokens: u64,

@@ -37,4 +37,6 @@
 - [x] Detail view: `Enter` on the highlighted card or a **Details** button opens the full picture (path, remote/GitHub, branch, ahead/behind, uncommitted changes, last commit and date, setup files, TODO, health breakdown, file/language counts, disk size, Freebuff Desktop status); `Esc` or the back link returns to the cards.
 - [x] Visual check in private headless sway at 1240x1000: Bufferx line on the demo page; **Update path** on a missing ghost project (opened moved-ghost, merged visits).
 - [x] Home clarity pass: default sort **Most worked on** with `#1`-`#3` rank marks, real token totals from Freebuff CLI chat log summary calls (header, cards, pinned cards, detail), last-commit age on cards, Clear search button in the empty filtered state.
-- [ ] Check the detail **Token use** row and pinned-card token line on screen with real data.
+- [x] Check the detail **Token use** row and pinned-card token line on screen with real data (private headless sway, temp fixture); fixed number format, color and `summary calls only` labels.
+- [x] Polish and speed pass: background load of stats/tokens/live sessions with `~/.cache/projmap/app-cache.json` (first render 1392 ms -> 239-254 ms), off-thread live poll, drop `.0` in token counts, wrap pinned meta instead of truncating.
+- [ ] Look at the Clear search button in the empty filtered state on screen.

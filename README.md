@@ -38,9 +38,9 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   and `output_tokens` on each "Conversation summary completed" event. ProjMap
   reads those read-only, matches folders to projects by folder name or
   project id, and shows the total on the home header, cards, pinned cards
-  and the detail row. It labels them plainly as summary calls only, not all
-  chat use, because Freebuff Desktop stores no token totals. When no counts
-  exist, it says so. It never invents numbers.
+  and the detail row (for example `243.5k`). It labels them plainly as
+  summary calls only, not all chat use, because Freebuff Desktop stores no
+  token totals. When no counts exist, it says so. It never invents numbers.
 - **Detail view**: press `Enter` on the highlighted card, click a card, or
   click **Details** to open the full picture for a project in plain words:
   full path, remote and GitHub link, branch, ahead/behind, uncommitted
@@ -148,10 +148,15 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   on disk: marker folders (`.git`, `Cargo.toml`, `package.json`,
   `README.md`, ...), plain folders with files, nested project folders inside
   grouping folders, and empty folders.
-- **Fast stats**: stats skip `.git`, `target`, `node_modules`, build folders
-  and binaries, stop after 4000 files, and are cached in memory. They are
-  only recomputed on select, create, add, fix or refresh. The draw loop does
-  not touch the disk for stats.
+- **Fast stats and fast start**: stats skip `.git`, `target`, `node_modules`,
+  build folders and binaries, and stop after 4000 files. On start, the first
+  cards paint from a small local cache (`~/.cache/projmap/app-cache.json`,
+  `PROJMAP_CACHE_DIR` overrides the folder). Fresh stats, token totals,
+  Freebuff Desktop rows and live sessions are read off the UI thread and
+  replace the cache when ready. The 5 s live poll also runs off the UI
+  thread, and the draw loop does no disk reads, so typing, scrolling and
+  opening cards never wait for disk or CLI checks. `Ctrl+R` recomputes
+  everything at once.
 
 ## Where Freebuff Desktop keeps projects
 

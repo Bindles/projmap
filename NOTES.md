@@ -17,6 +17,35 @@ Detailed handoff for the next dev session. Read this before you change code.
 
 ## What changed in the latest rounds
 
+- Polish and speed pass (Dec 24):
+  - Detail **Token use** row and pinned-card token line were checked on
+    screen in a private headless sway (`1600x1700`, temp `PROJMAP_ROOT`,
+    `PROJMAP_CACHE_DIR`). Fixed: detail numbers now use `human_tokens` for
+    every part (`241k input (239.6k cached) · 2.5k output`), the detail row
+    is cyan when real counts exist, both labels say `summary calls only`,
+    pinned meta and token lines wrap instead of truncating. `human_tokens`
+    drops `.0` (`19.0M` -> `19M`).
+  - Speed: `new()` now does only `Registry::load()`, the saved cache and
+    `freebuff_state_path()`. Stats (`project_stats_many`), token logs,
+    Freebuff Desktop rows, `buffdeck --fleet-json`, HUD sessions, Bufferx,
+    `rebuild_links` all run in one background task and replace the cache;
+    the 5 s live poll also runs off the UI thread. Removed the blocking
+    `refresh_stats` fallback from `render`. Cache: `AppCache` v1 JSON with
+    `ProjectStats` + `TokenUsage` at `~/.cache/projmap/app-cache.json`
+    (`PROJMAP_CACHE_DIR` override), atomic rename write, written after the
+    background load and `Ctrl+R`. `Serialize`/`Deserialize` added to
+    `ProjectStats`, `LangSlice`, `DayBar` (label is now `String`),
+    `CommitInfo`, `Checks`, `TokenUsage`.
+  - Measured with `PROJMAP_PERF=1` on the real map (31 projects, 291 MB CLI
+    logs, same PC): process start to first render was 1392 ms before
+    (new() 1214 ms) and is 239 ms cold / 254 ms warm after (new() 0.2-0.4 ms);
+    fresh background data arrives at ~1.3 s and replaces the cached cards.
+    Search keystroke to render stays ~0.7-1.0 ms (was ~0.7 ms; already fast).
+    No spinner exists in the app, so none was removed.
+  - Tests: 43 pass; `cargo clippy --release --all-targets` clean.
+  - Still not viewed on screen: the Clear search button in the empty
+    filtered state (keyboard input in the private sway stopped after one
+    Escape; the real session was not used for typing).
 - Home clarity pass (Dec 24):
   - Default home sort is now **Most worked on** (sort pill order: Most
     worked on, Name, Health, Recent). Cards in that sort show a `#1`/`#2`

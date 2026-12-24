@@ -16,6 +16,7 @@ use projects::{
     manicode_dir, moved_path_for, token_usage_many, BuffdeckSession, FbxProject, FreebuffProject,
     GitDetail, HudSession, Registry, TokenUsage, MAX_PINNED,
 };
+use serde::{Deserialize, Serialize};
 use stats::{
     dir_size, empty_project_stats, fun_line, health_breakdown, human_bytes, human_count,
     human_tokens, is_stale, lang_color, measure_dirs_many, most_worked_score, now_secs,
@@ -25,7 +26,22 @@ use stats::{
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+
+fn perf_enabled() -> bool {
+    std::env::var("PROJMAP_PERF")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+}
+
+fn perf_log(line: String) {
+    if perf_enabled() {
+        eprintln!("perf: {line}");
+    }
+}
 
 const BG: u32 = 0x11131a;
 const SIDEBAR: u32 = 0x181b24;
@@ -939,7 +955,7 @@ fn activity_card(s: &ProjectStats) -> Div {
                     div()
                         .text_xs()
                         .text_color(rgb(if day.count > 0 { TEXT } else { DIM }))
-                        .child(day.label),
+                        .child(day.label.clone()),
                 ),
         );
     }
@@ -1491,7 +1507,6 @@ fn pinned_card(
                 .text_color(rgb(DIM))
                 .w_full()
                 .min_w_0()
-                .truncate()
                 .child(meta_parts.join(" · ")),
         )
         .child(
@@ -1526,9 +1541,8 @@ fn pinned_card(
                     .text_color(rgb(ACCENT))
                     .w_full()
                     .min_w_0()
-                    .truncate()
                     .child(format!(
-                        "Tokens: {} (input + output) · {} summary call{} in {} chat{} · Freebuff CLI logs",
+                        "Tokens: {} (input + output) · {} summary call{} in {} chat{} · summary calls only",
                         human_tokens(t.total()),
                         t.calls,
                         if t.calls == 1 { "" } else { "s" },
@@ -1607,20 +1621,98 @@ struct ProjMapApp {
     focus_handle: FocusHandle,
     status: String,
     status_bad: bool,
+    /// Path text for the Freebuff Desktop index, computed once per refresh.
+    desk_dir_short: String,
+    started: Instant,
+    first_render_done: bool,
+    key_at: Option<Instant>,
+}
+
+/// Saved stats and token totals so the next start can paint cards at once.
+/// The fresh numbers are always recomputed in the background after start.
+#[derive(Serialize, Deserialize, Default)]
+struct AppCache {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    stats: HashMap<String, ProjectStats>,
+    #[serde(default)]
+    tokens: HashMap<String, TokenUsage>,
+}
+
+fn cache_file() -> std::path::PathBuf {
+    let base = std::env::var("PROJMAP_CACHE_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var("XDG_CACHE_HOME")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| std::path::PathBuf::from(s).join("projmap"))
+        })
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+                .join(".cache")
+                .join("projmap")
+        });
+    base.join("app-cache.json")
+}
+
+fn load_cache() -> Option<AppCache> {
+    let text = std::fs::read_to_string(cache_file()).ok()?;
+    let cache: AppCache = serde_json::from_str(&text).ok()?;
+    if cache.version != 1 {
+        return None;
+    }
+    Some(cache)
+}
+
+fn save_cache(stats: &HashMap<String, ProjectStats>, tokens: &HashMap<String, TokenUsage>) {
+    let path = cache_file();
+    if let Some(dir) = path.parent() {
+        if std::fs::create_dir_all(dir).is_err() {
+            return;
+        }
+    }
+    let cache = AppCache {
+        version: 1,
+        stats: stats.clone(),
+        tokens: tokens.clone(),
+    };
+    if let Ok(text) = serde_json::to_string(&cache) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
 }
 
 impl ProjMapApp {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let new_start = Instant::now();
         let registry = Registry::load();
         let paths: Vec<String> = registry.projects.iter().map(|p| p.path.clone()).collect();
-        let stats = project_stats_many(&paths);
+        let cached = load_cache();
+        let mut stats = cached.as_ref().map(|c| c.stats.clone()).unwrap_or_default();
+        stats.retain(|path, _| paths.iter().any(|p| p == path));
+        let mut tokens = cached
+            .as_ref()
+            .map(|c| c.tokens.clone())
+            .unwrap_or_default();
+        tokens.retain(|path, _| paths.iter().any(|p| p == path));
+        let had_cache = !stats.is_empty();
+        let desk_dir = freebuff_state_path();
+        let desk_dir_short = short_path(
+            &desk_dir
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_default()
+                .to_string_lossy(),
+        );
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
-        let deck_sessions = buffdeck_bin()
-            .map(|b| buffdeck_sessions(&b))
-            .unwrap_or_default();
-        let tokens = token_usage_many(&registry.projects, &manicode_dir());
-        let mut app = Self {
+        let app = Self {
             registry,
             selected: None,
             view: ViewKind::All,
@@ -1637,13 +1729,13 @@ impl ProjMapApp {
             help: false,
             adding: false,
             add_path: String::new(),
-            desk: freebuff_projects(&freebuff_state_path()),
+            desk: Vec::new(),
             desk_sizes: HashMap::new(),
-            buffdeck_open: buffdeck_supports_open_folder(),
-            deck_sessions,
-            hud: freebuff_live_sessions(),
+            buffdeck_open: false,
+            deck_sessions: Vec::new(),
+            hud: Vec::new(),
             ids: HashMap::new(),
-            fbx: fbx_projects(&fbx_registry_path()),
+            fbx: Vec::new(),
             moved_links: HashMap::new(),
             celebrate: None,
             create_error: None,
@@ -1656,12 +1748,89 @@ impl ProjMapApp {
             focus_handle,
             status: String::new(),
             status_bad: false,
+            desk_dir_short,
+            started: new_start,
+            first_render_done: false,
+            key_at: None,
         };
-        app.rebuild_links();
+        perf_log(format!(
+            "new_ms={:.1} process_ms={:.1} cached_stats={}",
+            new_start.elapsed().as_secs_f64() * 1000.0,
+            PROCESS_START
+                .get()
+                .map(|s| s.elapsed().as_secs_f64() * 1000.0)
+                .unwrap_or(0.0),
+            app.stats.len()
+        ));
+        // Read stats, token logs, live sessions and BuffDeck off the UI thread
+        // so the first cards paint at once. Fresh data replaces the cache when
+        // this finishes.
+        let load_paths = paths;
+        let load_projects = app.registry.projects.clone();
+        cx.spawn(async move |this, cx| {
+            let work = cx.background_executor().spawn(async move {
+                let stats = project_stats_many(&load_paths);
+                let tokens = token_usage_many(&load_projects, &manicode_dir());
+                let desk = freebuff_projects(&desk_dir);
+                let buffdeck_open = buffdeck_supports_open_folder();
+                let deck_sessions = buffdeck_bin()
+                    .map(|b| buffdeck_sessions(&b))
+                    .unwrap_or_default();
+                let hud = freebuff_live_sessions();
+                let fbx = fbx_projects(&fbx_registry_path());
+                (stats, tokens, desk, buffdeck_open, deck_sessions, hud, fbx)
+            });
+            let (stats, tokens, desk, buffdeck_open, deck_sessions, hud, fbx) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.stats = stats;
+                this.tokens = tokens;
+                this.desk = desk;
+                this.buffdeck_open = buffdeck_open;
+                this.deck_sessions = deck_sessions;
+                this.hud = hud;
+                this.fbx = fbx;
+                this.desk_sizes.clear();
+                this.rebuild_links();
+                save_cache(&this.stats, &this.tokens);
+                if !had_cache && this.status.is_empty() {
+                    let count = this.registry.projects.len();
+                    this.set_status(
+                        format!(
+                            "Map ready · {count} project{}",
+                            if count == 1 { "" } else { "s" }
+                        ),
+                        false,
+                        cx,
+                    );
+                } else {
+                    cx.notify();
+                }
+                perf_log(format!(
+                    "background_loaded_ms={:.1}",
+                    new_start.elapsed().as_secs_f64() * 1000.0
+                ));
+            });
+        })
+        .detach();
         // Keep live status ("being developed now") fresh without Ctrl+R.
+        // The checks run off the UI thread so scrolling never waits for them.
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(5)).await;
-            if this.update(cx, |this, cx| this.poll_live(cx)).is_err() {
+            let live = cx.background_executor().spawn(async move {
+                let hud = freebuff_live_sessions();
+                let buffdeck_open = buffdeck_supports_open_folder();
+                let deck_sessions = buffdeck_bin()
+                    .map(|b| buffdeck_sessions(&b))
+                    .unwrap_or_default();
+                (hud, buffdeck_open, deck_sessions)
+            });
+            let (hud, buffdeck_open, deck_sessions) = live.await;
+            if this
+                .update(cx, |this, cx| {
+                    this.apply_live(hud, buffdeck_open, deck_sessions, cx)
+                })
+                .is_err()
+            {
                 break;
             }
         })
@@ -1669,14 +1838,13 @@ impl ProjMapApp {
         app
     }
 
-    /// Refresh only the live, read-only signals (Freebuff HUD sessions and
-    /// BuffDeck status). Called every 5 s and on Ctrl+R.
-    fn poll_live(&mut self, cx: &mut Context<Self>) {
-        let hud = freebuff_live_sessions();
-        let buffdeck_open = buffdeck_supports_open_folder();
-        let deck_sessions = buffdeck_bin()
-            .map(|b| buffdeck_sessions(&b))
-            .unwrap_or_default();
+    fn apply_live(
+        &mut self,
+        hud: Vec<HudSession>,
+        buffdeck_open: bool,
+        deck_sessions: Vec<BuffdeckSession>,
+        cx: &mut Context<Self>,
+    ) {
         let changed = hud != self.hud
             || buffdeck_open != self.buffdeck_open
             || deck_sessions != self.deck_sessions;
@@ -1686,6 +1854,17 @@ impl ProjMapApp {
         if changed {
             cx.notify();
         }
+    }
+
+    /// Refresh only the live, read-only signals (Freebuff HUD sessions and
+    /// BuffDeck status). Called on Ctrl+R and after a failed window focus.
+    fn poll_live(&mut self, cx: &mut Context<Self>) {
+        let hud = freebuff_live_sessions();
+        let buffdeck_open = buffdeck_supports_open_folder();
+        let deck_sessions = buffdeck_bin()
+            .map(|b| buffdeck_sessions(&b))
+            .unwrap_or_default();
+        self.apply_live(hud, buffdeck_open, deck_sessions, cx);
     }
 
     /// Pin or unpin an app (max 4). Pinned apps show in detail at the top.
@@ -1770,6 +1949,7 @@ impl ProjMapApp {
             .collect();
         self.stats = project_stats_many(&paths);
         self.tokens = token_usage_many(&self.registry.projects, &manicode_dir());
+        save_cache(&self.stats, &self.tokens);
     }
 
     fn empty_stats() -> ProjectStats {
@@ -2123,6 +2303,9 @@ impl ProjMapApp {
     }
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if perf_enabled() {
+            self.key_at = Some(Instant::now());
+        }
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
         if mods.control && !mods.shift && !mods.alt {
@@ -2380,6 +2563,13 @@ impl ProjMapApp {
             .unwrap_or_default();
         self.hud = freebuff_live_sessions();
         self.fbx = fbx_projects(&fbx_registry_path());
+        self.desk_dir_short = short_path(
+            &freebuff_state_path()
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_default()
+                .to_string_lossy(),
+        );
         self.rebuild_links();
         self.recompute_stats();
         if let Some(sel) = &self.selected {
@@ -2616,27 +2806,12 @@ impl ProjMapApp {
 
 impl Render for ProjMapApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let render_start = Instant::now();
         let selected = self.selected.clone();
         let projects = self.registry.projects.clone();
         let root_short = short_path(&self.registry.root.to_string_lossy());
         let map_short = short_path(&self.registry.map_file.to_string_lossy());
-        let desk_dir_short = short_path(
-            &freebuff_state_path()
-                .parent()
-                .map(|p| p.to_path_buf())
-                .unwrap_or_default()
-                .to_string_lossy(),
-        );
-
-        // Make sure stats exist for every project in the map.
-        let missing: Vec<String> = projects
-            .iter()
-            .map(|p| p.path.clone())
-            .filter(|p| !self.stats.contains_key(p))
-            .collect();
-        for p in missing {
-            self.refresh_stats(&p);
-        }
+        let desk_dir_short = self.desk_dir_short.clone();
 
         let visible = self.visible_projects();
         let avg_health = if projects.is_empty() {
@@ -4128,6 +4303,26 @@ impl Render for ProjMapApp {
                                     .child(s.github.clone()),
                             )
                     };
+                    let (token_row, token_row_color) = match self.tokens.get(&path_str) {
+                        Some(t) if !t.is_empty() => (
+                            format!(
+                                "{} tokens (input + output) · {} input ({} cached) · {} output · {} summary call{} in {} chat{} · Freebuff CLI chat logs · summary calls only",
+                                human_tokens(t.total()),
+                                human_tokens(t.input_tokens),
+                                human_tokens(t.cached_input_tokens),
+                                human_tokens(t.output_tokens),
+                                t.calls,
+                                if t.calls == 1 { "" } else { "s" },
+                                t.chats,
+                                if t.chats == 1 { "" } else { "s" }
+                            ),
+                            ACCENT,
+                        ),
+                        _ => (
+                            "No token counts in Freebuff CLI logs for this project. Freebuff Desktop stores no token totals. Showing visits, live chats and recent activity instead.".to_string(),
+                            DIM,
+                        ),
+                    };
                     let mut details_card = card()
                         .child(label_dot(ACCENT, "DETAILS · FULL PICTURE"))
                         .child(detail_row("Full path", path_str.clone(), TEXT))
@@ -4164,24 +4359,7 @@ impl Render for ProjMapApp {
                         .child(detail_row("Files and lines", files_line, TEXT))
                         .child(detail_row("Languages", lang_line, TEXT))
                         .child(detail_row("Disk size", disk_line, TEXT))
-                        .child(detail_row(
-                            "Token use",
-                            match self.tokens.get(&path_str) {
-                                Some(t) if !t.is_empty() => format!(
-                                    "{} tokens (input + output) · {} input ({} cached) · {} output · {} summary call{} in {} chat{} · Freebuff CLI chat logs",
-                                    human_tokens(t.total()),
-                                    human_count(t.input_tokens),
-                                    human_count(t.cached_input_tokens),
-                                    human_count(t.output_tokens),
-                                    t.calls,
-                                    if t.calls == 1 { "" } else { "s" },
-                                    t.chats,
-                                    if t.chats == 1 { "" } else { "s" }
-                                ),
-                                _ => "No token counts in Freebuff CLI logs for this project. Freebuff Desktop stores no token totals. Showing visits, live chats and recent activity instead.".to_string(),
-                            },
-                            DIM,
-                        ))
+                        .child(detail_row("Token use", token_row, token_row_color))
                         .child(detail_row("Real signal", signal_line, PURPLE));
                     if let Some(status) = freebuff_desktop_status(&self.desk, &path_str) {
                         details_card =
@@ -5331,11 +5509,34 @@ impl Render for ProjMapApp {
         if let Some(m) = modal {
             root = root.child(m);
         }
+        if perf_enabled() {
+            let render_ms = render_start.elapsed().as_secs_f64() * 1000.0;
+            if !self.first_render_done {
+                self.first_render_done = true;
+                perf_log(format!(
+                    "first_render process_ms={:.1} since_new_ms={:.1} render_ms={:.2}",
+                    PROCESS_START
+                        .get()
+                        .map(|s| s.elapsed().as_secs_f64() * 1000.0)
+                        .unwrap_or(0.0),
+                    self.started.elapsed().as_secs_f64() * 1000.0,
+                    render_ms
+                ));
+            }
+            if let Some(t) = self.key_at.take() {
+                perf_log(format!(
+                    "key_to_render_ms={:.2} render_ms={:.2}",
+                    t.elapsed().as_secs_f64() * 1000.0,
+                    render_ms
+                ));
+            }
+        }
         root
     }
 }
 
 fn main() {
+    let _ = PROCESS_START.set(Instant::now());
     application().run(|cx: &mut App| {
         cx.on_window_closed(|cx, _window_id| {
             if cx.windows().is_empty() {

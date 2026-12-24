@@ -2,6 +2,7 @@
 //! activity, recent commits, TODO progress and a health score.
 
 use crate::projects::{checks, git_info, Checks};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -33,26 +34,26 @@ const BINARY_EXTS: &[&str] = &[
     "ogg", "ttf", "otf", "woff", "woff2", "rlib", "rmeta", "svg",
 ];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LangSlice {
     pub name: String,
     pub lines: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DayBar {
-    pub label: &'static str,
+    pub label: String,
     pub count: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommitInfo {
     pub short: String,
     pub subject: String,
     pub ts: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProjectStats {
     pub files: u64,
     pub dirs: u64,
@@ -662,7 +663,7 @@ pub fn project_stats(path: &Path) -> ProjectStats {
         let day_num = today - days_ago;
         let wd = ((day_num + 4).rem_euclid(7)) as usize;
         activity.push(DayBar {
-            label: weekdays[wd],
+            label: weekdays[wd].to_string(),
             count: 0,
         });
     }
@@ -894,13 +895,14 @@ pub fn human_count(n: u64) -> String {
 
 /// Short token count for cards and headers: 241.0k, 17.2M.
 pub fn human_tokens(n: u64) -> String {
-    if n >= 1_000_000 {
+    let raw = if n >= 1_000_000 {
         format!("{:.1}M", n as f64 / 1_000_000.0)
     } else if n >= 1_000 {
         format!("{:.1}k", n as f64 / 1_000.0)
     } else {
-        n.to_string()
-    }
+        return n.to_string();
+    };
+    raw.replace(".0k", "k").replace(".0M", "M")
 }
 
 pub fn fun_line(name: &str, stats: &ProjectStats) -> String {
@@ -962,7 +964,10 @@ mod tests {
     fn human_tokens_is_short_and_plain() {
         assert_eq!(human_tokens(0), "0");
         assert_eq!(human_tokens(950), "950");
-        assert_eq!(human_tokens(241_040), "241.0k");
+        assert_eq!(human_tokens(2_492), "2.5k");
+        assert_eq!(human_tokens(241_040), "241k");
+        assert_eq!(human_tokens(243_532), "243.5k");
+        assert_eq!(human_tokens(1_000_000), "1M");
         assert_eq!(human_tokens(17_176_974), "17.2M");
     }
 
