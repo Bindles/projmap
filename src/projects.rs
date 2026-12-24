@@ -2318,24 +2318,12 @@ mod tests {
     fn open_folder_is_detected_from_the_helper_help() {
         let root = temp_root("helper");
         fs::create_dir_all(&root).unwrap();
-        let yes = root.join("yes.sh");
-        fs::write(
-            &yes,
-            "#!/bin/sh\necho '  buffdeck-msg open-folder <folder>   open a folder'\n",
-        )
-        .unwrap();
-        let no = root.join("no.sh");
-        fs::write(
-            &no,
-            "#!/bin/sh\necho '  buffdeck-msg list   list targets'\n",
-        )
-        .unwrap();
-        for f in [&yes, &no] {
-            let mut perms = fs::metadata(f).unwrap().permissions();
-            use std::os::unix::fs::PermissionsExt;
-            perms.set_mode(0o755);
-            fs::set_permissions(f, perms).unwrap();
-        }
+        // Committed fixture scripts, not scripts written here: a file that was
+        // just open for writing can hit ETXTBSY when another parallel test
+        // forks before its child execs.
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let yes = fixtures.join("helper-open-folder.sh");
+        let no = fixtures.join("helper-list.sh");
         assert!(helper_supports_open_folder(&yes));
         assert!(!helper_supports_open_folder(&no));
         assert!(!helper_supports_open_folder(&root.join("missing.sh")));
