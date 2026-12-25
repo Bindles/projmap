@@ -153,10 +153,18 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   cards paint from a small local cache (`~/.cache/projmap/app-cache.json`,
   `PROJMAP_CACHE_DIR` overrides the folder). Fresh stats, token totals,
   Freebuff Desktop rows and live sessions are read off the UI thread and
-  replace the cache when ready. The 5 s live poll also runs off the UI
-  thread, and the draw loop does no disk reads, so typing, scrolling and
-  opening cards never wait for disk or CLI checks. `Ctrl+R` recomputes
-  everything at once.
+  replace the cache when ready. Stats, token logs and live sessions run in
+  parallel, token logs are read line by line (no full-file copy), and the
+  draw loop borrows cached stats instead of cloning them. The 5 s live poll
+  also runs off the UI thread, and `Ctrl+R` recomputes in the background so
+  the window never freezes.
+- **Layout at any size**: the sidebar narrows below 1120 px and 900 px, the
+  home card grid picks 1 to 4 columns from the real window width, and detail
+  pages stack their columns, tiles and action rows on narrow windows. Home
+  and each project page keep their own scroll position, the sidebar scrolls
+  on short windows, and modals are never wider than the window.
+- **Small release binary**: the release profile uses thin LTO, one codegen
+  unit and `panic = "abort"` (about 21 MB instead of 30 MB).
 
 ## Where Freebuff Desktop keeps projects
 
@@ -183,6 +191,7 @@ the full list and developer notes, and the blog post
 | --- | --- |
 | `/` | Search cards |
 | `←` `→` `↑` `↓` | Move the card highlight |
+| `Tab` / `Shift+Tab` | Next / previous card |
 | `Enter` | Open details for the highlighted card |
 | `Esc` | Back to cards, close, or clear search |
 | `Ctrl+K` or `Ctrl+P` | Quick jump palette |

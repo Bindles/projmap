@@ -490,3 +490,60 @@ the map or run git.
 `bindles/filesys` on GitHub returned 404 on Dec 16, 2026. If the user
 gives access or a link, read it and align the card design with its
 "humans do not think in trees" idea.
+
+## Dec 25 layout, polish, speed and weight pass
+
+Branch `improve-home-clarity`. All numbers on the real map (52 projects,
+291 MB Freebuff CLI chat logs), private headless sway (`/tmp/pm-sway`,
+software pixman renderer), `PROJMAP_PERF=1`, temp cache dirs.
+
+Layout (checked on screen with a temp fixture at 700x1000, 907x1006,
+1200x1400, 1600x1000, 1600x520, 700x2400 and 1600x1700):
+
+- Sidebar width 280 / 240 / 208 px by window width; main padding
+  24 / 20 / 16 px. Home card grid picks 4 / 3 / 2 / 1 columns from the
+  content width and cards take the full column width.
+- Detail pages stack two-column cards, tile panes, stat tiles (4 / 2 / 1),
+  the header health ring and the top action row when the content is narrow.
+  Back link goes on its own line on stacked pages.
+- Card names, next-step text, git state and last-commit lines wrap instead
+  of truncating; pinned card Unpin/Open page moved to the bottom action row;
+  setup and BuffDeck lines wrap; Freebuff Desktop rows stack below 760 px.
+- Modals use `w_full().max_w(...)` with backdrop padding and show 4 quick
+  jump rows on short windows. Sidebar scrolls on short windows. Home and
+  each project page have separate scroll ids, so a new page starts at top.
+- Keyboard: Tab / Shift+Tab moves the card highlight; opening a card keeps
+  the highlight there so Esc returns to the same card. Hover uses a quiet
+  border, the keyboard highlight keeps the accent border.
+
+Speed before -> after (release binary):
+
+- First card: process start to first render 284.5 ms cold / 288.0 ms warm
+  -> 118.4 ms cold / 118.8 ms warm. Render call 4.61 ms -> 1.00 ms cold;
+  warm render 2.69 ms -> 1.65 ms.
+- Background fresh load: 3046 ms cold / 2180 ms warm -> 557 ms / 570 ms.
+  Stats, token logs and live sources now run in parallel, token logs are
+  streamed line by line and read in parallel per folder, and Ctrl+R loads in
+  the background.
+- Search view render on the real map: 1.61 ms (cached stats, 52 projects).
+  Before the pass a search keystroke to redraw was 0.79-1.01 ms and there
+  was no spinner; card loop no longer clones `ProjectStats` per card.
+- Idle CPU: 0.00 % of one core over 5 s, before and after.
+
+Weight before -> after:
+
+- Release binary: 30,249,032 bytes (28.8 MiB) -> 21,979,592 bytes
+  (21.0 MiB), -27 %. Release profile now uses thin LTO, `codegen-units = 1`
+  and `panic = "abort"`.
+- Idle RSS: 256,172 kB -> 244,064 kB (about 12 MB less). An empty root is
+  220,228 kB, so most of the rest is GPUI and the software renderer.
+- Dependency count: unchanged, 410 unique crate names (565 unique
+  name+version rows) in the normal graph; all four direct deps are used.
+- Cache file: `app-cache.json` is 96 KB.
+
+Checks: `cargo test --release` 43 passed, `cargo clippy --release --all-targets`
+clean, `cargo fmt --check` clean.
+
+Not tested directly: wheel-scroll input timing (headless sway here has no
+pointer device, so keys and wheel cannot be injected), and focus rings for
+mouse-only buttons.

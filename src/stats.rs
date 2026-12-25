@@ -884,16 +884,10 @@ pub fn dir_size(path: &Path, max_entries: usize) -> (u64, bool) {
 }
 
 pub fn human_count(n: u64) -> String {
-    if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
-    } else if n >= 10_000 {
-        format!("{:.1}k", n as f64 / 1_000.0)
-    } else {
-        n.to_string()
-    }
+    human_tokens(n)
 }
 
-/// Short token count for cards and headers: 241.0k, 17.2M.
+/// Short count for cards and headers: 950, 243.5k, 17.2M.
 pub fn human_tokens(n: u64) -> String {
     let raw = if n >= 1_000_000 {
         format!("{:.1}M", n as f64 / 1_000_000.0)
@@ -969,6 +963,10 @@ mod tests {
         assert_eq!(human_tokens(243_532), "243.5k");
         assert_eq!(human_tokens(1_000_000), "1M");
         assert_eq!(human_tokens(17_176_974), "17.2M");
+        assert_eq!(human_count(0), "0");
+        assert_eq!(human_count(950), "950");
+        assert_eq!(human_count(2_500), "2.5k");
+        assert_eq!(human_count(1_000_000), "1M");
     }
 
     #[test]

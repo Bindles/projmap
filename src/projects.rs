@@ -2120,6 +2120,7 @@ pub fn manicode_dir() -> PathBuf {
 /// Read token totals from every chat log under one manicode project folder.
 /// Only summary-completion events with real token fields are counted.
 pub fn token_usage_in_dir(dir: &Path) -> TokenUsage {
+    use std::io::BufRead;
     let mut out = TokenUsage::default();
     let chats_dir = dir.join("chats");
     let Ok(chats) = fs::read_dir(&chats_dir) else {
@@ -2127,11 +2128,22 @@ pub fn token_usage_in_dir(dir: &Path) -> TokenUsage {
     };
     for chat in chats.flatten() {
         let log = chat.path().join("log.jsonl");
-        let Ok(text) = fs::read_to_string(&log) else {
+        let Ok(file) = fs::File::open(&log) else {
             continue;
         };
+        // Stream the log line by line: no full-file copy in memory.
+        let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+        let mut buf: Vec<u8> = Vec::new();
         let calls_before = out.calls;
-        for line in text.lines() {
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let Ok(line) = std::str::from_utf8(&buf) else {
+                continue;
+            };
             if !line.contains("\"input_tokens\"") {
                 continue;
             }
@@ -2189,18 +2201,66 @@ pub fn token_usage_many(projects: &[Project], manicode: &Path) -> HashMap<String
             }
         }
     }
+    // Read each matched chat-log folder once, in parallel.
+    let mut needed: Vec<String> = Vec::new();
+    for p in projects {
+        let base = Path::new(&p.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        for key in [base, p.project_id.as_str()] {
+            if !key.is_empty() && dirs.contains_key(key) && !needed.iter().any(|k| k == key) {
+                needed.push(key.to_string());
+            }
+        }
+    }
+    let mut per_key: HashMap<String, TokenUsage> = HashMap::with_capacity(needed.len());
+    let workers = std::thread::available_parallelism()
+        .map(|p| p.get())
+        .unwrap_or(4)
+        .min(needed.len().max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let computed: Vec<Vec<(String, TokenUsage)>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                let dirs = &dirs;
+                let needed = &needed;
+                let next = &next;
+                scope.spawn(move || {
+                    let mut local: Vec<(String, TokenUsage)> = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= needed.len() {
+                            break;
+                        }
+                        let key = &needed[i];
+                        local.push((key.clone(), token_usage_in_dir(&dirs[key])));
+                    }
+                    local
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
+    for chunk in computed {
+        for (k, v) in chunk {
+            per_key.insert(k, v);
+        }
+    }
     for p in projects {
         let base = Path::new(&p.path)
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("");
         let mut usage = TokenUsage::default();
+        let mut seen: Vec<&str> = Vec::new();
         for key in [base, p.project_id.as_str()] {
-            if key.is_empty() {
+            if key.is_empty() || seen.contains(&key) {
                 continue;
             }
-            if let Some(dir) = dirs.get(key) {
-                usage.merge(&token_usage_in_dir(dir));
+            seen.push(key);
+            if let Some(u) = per_key.get(key) {
+                usage.merge(u);
             }
         }
         if !usage.is_empty() {
