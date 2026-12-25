@@ -1045,8 +1045,17 @@ pub fn buffdeck_can_open_folder(helper: &Path, ctl_env: &Path) -> bool {
     helper_supports_open_folder(helper) && ctl_env.is_file()
 }
 
+/// True when BuffDeck is running on this PC (its `ctl.env` exists).
+/// Other BuffDeck reads are skipped when it is closed: no subprocess wait.
+pub fn buffdeck_running() -> bool {
+    buffdeck_home().join("ctl.env").is_file()
+}
+
 /// True when `buffdeck-msg open-folder <folder>` can work right now.
 pub fn buffdeck_supports_open_folder() -> bool {
+    if !buffdeck_running() {
+        return false;
+    }
     buffdeck_helper()
         .map(|h| buffdeck_can_open_folder(&h, &buffdeck_home().join("ctl.env")))
         .unwrap_or(false)
@@ -1102,8 +1111,13 @@ fn parse_fleet_json(text: &str) -> Vec<BuffdeckSession> {
 }
 
 /// Read account status from `buffdeck --fleet-json` (local, read-only).
-/// Returns an empty list when the binary is missing or prints no JSON.
+/// Returns an empty list when BuffDeck is closed, the binary is missing or
+/// it prints no JSON. The subprocess can take ~450 ms, so callers run it off
+/// the UI thread and only when BuffDeck is running.
 pub fn buffdeck_sessions(bin: &Path) -> Vec<BuffdeckSession> {
+    if !buffdeck_running() {
+        return Vec::new();
+    }
     match std::process::Command::new(bin).arg("--fleet-json").output() {
         Ok(o) if o.status.success() => parse_fleet_json(&String::from_utf8_lossy(&o.stdout)),
         _ => Vec::new(),
@@ -2066,6 +2080,17 @@ pub fn fbx_line_for(
     }
 }
 
+/// Cached token totals for one Freebuff CLI project folder. `files` is the
+/// chat-log fingerprint (chat folder, log mtime seconds, log size); when it
+/// matches, the cached usage is reused without reading the logs again.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TokenCacheEntry {
+    #[serde(default)]
+    pub files: Vec<(String, u64, u64)>,
+    #[serde(default)]
+    pub usage: TokenUsage,
+}
+
 /// Token totals from Freebuff CLI (manicode) chat log summary calls.
 /// The logs store `input_tokens`, `cached_input_tokens` and `output_tokens`
 /// only on "Conversation summary completed" events. These are real numbers
@@ -2135,6 +2160,61 @@ pub fn manicode_dir() -> PathBuf {
     base.join("manicode").join("projects")
 }
 
+/// Fast byte search: avoids UTF-8 validation and string allocation for
+/// every log line in big logs.
+fn has_bytes(hay: &[u8], needle: &[u8]) -> bool {
+    let n = needle.len();
+    if n == 0 {
+        return true;
+    }
+    if n > hay.len() {
+        return false;
+    }
+    let first = needle[0];
+    let last = hay.len() - n;
+    let mut i = 0;
+    while i <= last {
+        if hay[i] == first && &hay[i..i + n] == needle {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Cheap fingerprint of the chat logs in one manicode project folder:
+/// chat folder name, log mtime (seconds) and log size, sorted by name.
+fn chat_log_fingerprint(dir: &Path) -> Vec<(String, u64, u64)> {
+    let mut out = Vec::new();
+    let Ok(chats) = fs::read_dir(dir.join("chats")) else {
+        return out;
+    };
+    for chat in chats.flatten() {
+        let log = chat.path().join("log.jsonl");
+        let Ok(meta) = fs::metadata(&log) else {
+            continue;
+        };
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        out.push((
+            chat.file_name().to_string_lossy().to_string(),
+            mtime,
+            meta.len(),
+        ));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Cache key for one manicode folder: depends on the log folder too.
+pub fn token_cache_key(manicode: &Path, key: &str) -> String {
+    format!("{}::{key}", manicode.display())
+}
+
 /// Read token totals from every chat log under one manicode project folder.
 /// Only summary-completion events with real token fields are counted.
 pub fn token_usage_in_dir(dir: &Path) -> TokenUsage {
@@ -2165,18 +2245,20 @@ pub fn token_usage_in_dir(dir: &Path) -> TokenUsage {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             }
-            let Ok(line) = std::str::from_utf8(&buf) else {
-                continue;
-            };
-            if line.contains("[send-message]")
-                && line.contains("Sending message with sdk run config")
+            let bytes = &buf[..];
+            if has_bytes(bytes, b"[send-message]")
+                && has_bytes(bytes, b"Sending message with sdk run config")
             {
                 out.messages += 1;
                 continue;
             }
-            if !line.contains("Conversation summary") || !line.contains("\"input_tokens\"") {
+            if !has_bytes(bytes, b"Conversation summary") || !has_bytes(bytes, b"\"input_tokens\"")
+            {
                 continue;
             }
+            let Ok(line) = std::str::from_utf8(bytes) else {
+                continue;
+            };
             let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
                 continue;
             };
@@ -2205,12 +2287,21 @@ pub fn token_usage_in_dir(dir: &Path) -> TokenUsage {
     out
 }
 
-/// Token use per project path, matched by folder name or project id.
+/// Token use per project path, matched by folder name or project id, with a
+/// chat-log fingerprint cache. Unchanged log folders are not read again.
 /// Only reads local Freebuff CLI chat logs; nothing is written.
-pub fn token_usage_many(projects: &[Project], manicode: &Path) -> HashMap<String, TokenUsage> {
+pub fn token_usage_many_cached(
+    projects: &[Project],
+    manicode: &Path,
+    prev: &HashMap<String, TokenCacheEntry>,
+) -> (
+    HashMap<String, TokenUsage>,
+    HashMap<String, TokenCacheEntry>,
+) {
     let mut out: HashMap<String, TokenUsage> = HashMap::new();
+    let mut cache: HashMap<String, TokenCacheEntry> = HashMap::new();
     let Ok(rd) = fs::read_dir(manicode) else {
-        return out;
+        return (out, cache);
     };
     let mut dirs: HashMap<String, PathBuf> = HashMap::new();
     for ent in rd.flatten() {
@@ -2234,10 +2325,27 @@ pub fn token_usage_many(projects: &[Project], manicode: &Path) -> HashMap<String
             }
         }
     }
-    let per_key: HashMap<String, TokenUsage> =
-        crate::stats::parallel_map(&needed, |key| (key.clone(), token_usage_in_dir(&dirs[key])))
-            .into_iter()
-            .collect();
+    let entries = crate::stats::parallel_map(&needed, |key| {
+        let dir = &dirs[key];
+        let cache_key = token_cache_key(manicode, key);
+        let files = chat_log_fingerprint(dir);
+        if let Some(old) = prev.get(&cache_key) {
+            if old.files == files && !files.is_empty() {
+                return (key.clone(), cache_key, old.usage.clone(), old.clone());
+            }
+        }
+        let usage = token_usage_in_dir(dir);
+        let entry = TokenCacheEntry {
+            files,
+            usage: usage.clone(),
+        };
+        (key.clone(), cache_key, usage, entry)
+    });
+    let mut per_key: HashMap<String, TokenUsage> = HashMap::new();
+    for (key, cache_key, usage, entry) in entries {
+        per_key.insert(key, usage);
+        cache.insert(cache_key, entry);
+    }
     for p in projects {
         let base = Path::new(&p.path)
             .file_name()
@@ -2258,7 +2366,14 @@ pub fn token_usage_many(projects: &[Project], manicode: &Path) -> HashMap<String
             out.insert(p.path.clone(), usage);
         }
     }
-    out
+    (out, cache)
+}
+
+/// Token use per project path, matched by folder name or project id.
+/// Only reads local Freebuff CLI chat logs; nothing is written.
+#[allow(dead_code)]
+pub fn token_usage_many(projects: &[Project], manicode: &Path) -> HashMap<String, TokenUsage> {
+    token_usage_many_cached(projects, manicode, &HashMap::new()).0
 }
 
 #[cfg(test)]

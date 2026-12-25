@@ -25,14 +25,18 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   "Resting"), the next step, a branch line (branch with ahead/behind and
   uncommitted changes), the last commit age (with a stale warning when the
   repo has no commits in the last 30 days), a small 14-day activity chart,
-  and key numbers. Each card also shows the real short statistics for it:
-  visits, live Freebuff chats, commits in the last 7 days, Freebuff CLI chats
-  and messages, and token totals when the Freebuff CLI logs have them.
+  and key numbers. Each card has a compact statistics strip: visits, CLI
+  chats, CLI messages and tokens from Freebuff CLI logs (each says **Not
+  known** when the logs do not have it), plus live Freebuff chats when a
+  session is running. The strip sits above the 14-day bars, aligned in two
+  tidy rows.
 - **Most worked on and recent work**: the home cards use **Most worked on**
   first by default (weighted recent commits, active days and visits), with a
-  `#1`, `#2`, `#3` rank mark on the cards. The other sort pills are Name,
-  Health and Recent. The home header shows how much work happened in the
-  last 7 and 30 days: commits, active days and projects touched.
+  `#1`, `#2`, `#3` rank mark on the cards. The `#1` card has an accent rank
+  chip and border, and a heading above the grid (`MOST WORKED ON FIRST`) names
+  the active order. The other sort pills are Name, Health and Recent. The
+  home header shows how much work happened in the last 7 and 30 days: commits,
+  active days and projects touched.
 - **Token use**: Freebuff CLI chat logs (`~/.config/manicode/projects/`,
   or `PROJMAP_MANICODE_DIR`) store real `input_tokens`, `cached_input_tokens`
   and `output_tokens` on each "Conversation summary completed" event. ProjMap
@@ -51,12 +55,12 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
 - **Statistics per project**: every project page has two tabs, **Overview**
   and **Statistics** (click them or use `Tab`). Overview shows a short
   **STATISTICS · SHORT SUMMARY** card: visits, chats and messages, tokens,
-  commits, active days, branch, uncommitted state and time spent. **Full
-  statistics →** or the Statistics tab opens the full view: stat tiles,
-  every visits/chats/time row, token detail (total, input, cached, output,
-  summary calls, newest log time), the 14-day activity chart, and a
-  **Where these numbers come from** card. Unknown values say **Not known**
-  with the reason; nothing is estimated.
+  commits, active days, branch, uncommitted state and time spent.   **Full
+  statistics →** or the Statistics tab opens the full view: eight stat tiles,
+  then tidy cards for **Visits and time**, **Git and activity**, **Tokens and
+  chats** (total, input, cached, output, summary calls, newest log time), the
+  14-day activity chart and a **Where these numbers come from** card. Unknown
+  values say **Not known** with the reason; nothing is estimated.
 - **What the statistics mean**:
   - Visits, last opened, first seen: from the local map file. Visits count
     opens from ProjMap only (not terminal or other app launches). First seen
@@ -89,7 +93,9 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   titles and status from the Freebuff HUD snapshot, and BuffDeck session
   status. Live state refreshes every 5 s; pin flags are saved in the map
   file. Pinned projects show first in the card grid with a ★ mark and in
-  quick jump.
+  quick jump. Pinned cards use a compact layout in a responsive 1-3 column
+  grid (three on wide windows, two on laptops, one on narrow windows), and
+  the pinned section hides while a search or a non-All view is active.
 - **Live Freebuff sessions**: ProjMap reads the Freebuff HUD snapshot
   (`$XDG_STATE_HOME/freebuff-hud/status.json`, else
   `~/.local/state/freebuff-hud/status.json`) every 5 s. When a Freebuff CLI
@@ -179,31 +185,46 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
 - **Shared code**: repeated status rows, health ring parts, card notes,
   overlay resets, parallel worker pools, number wording and token lines now
   live in one helper each (`project_status`, `status_line`, `health_parts`,
-  `mono_line`, `plural`, `token_summary`, `chat_summary`, `reset_overlays`,
-  `apply_loaded`, `parallel_map`). Layout, card builders and the project page
-  use the same helpers, so a fix lands in one place.
+  `mono_line`, `stat_cell`, `plural`, `token_summary`, `chat_summary`,
+  `reset_overlays`, `apply_stats_live`, `parallel_map`). Layout, card builders
+  and the project page use the same helpers, so a fix lands in one place.
 - **Fast stats and fast start**: stats skip `.git`, `target`, `node_modules`,
   build folders and binaries, and stop after 4000 files. On start, the first
   cards paint from a small local cache (`~/.cache/projmap/app-cache.json`,
-  `PROJMAP_CACHE_DIR` overrides the folder). Fresh stats, token totals,
-  Freebuff Desktop rows and live sessions are read off the UI thread and
-  replace the cache when ready. Stats, token logs and live sessions run in
-  parallel, token logs are read line by line (no full-file copy), and the
-  draw loop borrows cached stats instead of cloning them. The 5 s live poll
-  also runs off the UI thread, and `Ctrl+R` recomputes in the background so
-  the window never freezes.
+  `PROJMAP_CACHE_DIR` overrides the folder). Loading runs in two background
+  stages: folder stats and fast live reads first, then token logs, so fresh
+  numbers reach the cards sooner. Token logs are cached by a chat-log
+  fingerprint (chat folder, log mtime and size); unchanged logs are not read
+  again, and log lines are scanned as bytes before UTF-8 parsing. Folder
+  scans reuse cached stats for 30 seconds when the project folder mtime is
+  unchanged; `Ctrl+R` always does a full scan. BuffDeck account rows come from
+  `buffdeck --fleet-json`, which takes about 450 ms: ProjMap skips it when
+  BuffDeck is closed, runs it off the UI thread only when a project page is
+  open or a pin needs it, and refreshes it slowly (15 s), never inside the 5 s
+  live poll. Opening a project reads git detail at once and measures the full
+  folder size in the background. The list order is sorted once per sort mode
+  and data change, not on every keystroke; search and quick jump filter cached
+  lowercase names and sorted indexes, and the draw loop borrows cached stats
+  and tokens instead of cloning them. Measured on the real map (52 projects,
+  291 MB CLI logs, headless sway, temp cache): fresh stats arrive in 214 ms
+  cold and 88 ms warm (was 588 / 572-585 ms), token load takes 238 ms cold and
+  0.5 ms warm from the fingerprint cache, a 4000-file folder tree lists in
+  101-108 ms (was 523 ms), idle memory is about 241-248 MB (was 246-248 MB),
+  and the binary is 22.10 MB (was 22.04 MB).
 - **Layout at any size**: the sidebar narrows below 1120 px and 900 px, the
-  home card grid picks 1 to 4 columns from the real window width, and detail
-  pages stack their columns, tiles and action rows on narrow windows. Home
-  and each project page keep their own scroll position, the sidebar scrolls
-  on short windows, and modals are never wider than the window. Wheel
+  home card grid picks 1 to 4 columns from the real window width, pinned cards
+  pick 1 to 3 columns, and detail pages stack their columns, tiles and action
+  rows on narrow windows. Home and each project page keep their own scroll
+  position, the sidebar scrolls on short windows, and modals are never wider
+  than the window. Empty states have a plain title, a short reason and the
+  right action (New project, Clear search, or Show all projects). Wheel
   scrolling works over the main column and sidebar; with `PROJMAP_PERF=1`
   the app logs `scroll_to_render_ms` for each wheel step. Controls are
   keyboard focusable: on a project page or dialog `Tab` / `Shift+Tab` moves
   focus through the buttons with a visible accent ring (`focus_visible`), and
   on the home view `Tab` / `Shift+Tab` moves the card highlight as before.
 - **Small release binary**: the release profile uses thin LTO, one codegen
-  unit and `panic = "abort"` (about 21 MB instead of 30 MB).
+  unit and `panic = "abort"` (about 22 MB instead of 30 MB).
 
 ## Where Freebuff Desktop keeps projects
 
@@ -331,12 +352,16 @@ MIT. See [LICENSE](LICENSE).
 ## Limits and notes
 
 - The GUI was checked on screen on Wayland (headless sway, pixman renderer)
-  at 700x1000, 1200x900 and 1600x1000 this round, and at 907x1006, 1200x1400,
+  at 700x1000, 1200x900 and 1600x1000 this round (home, pinned grid, cards,
+  empty state, project Overview and Statistics), and at 907x1006, 1200x1400,
   1600x520, 700x2400 and 1600x1700 in earlier rounds. The wheel test uses a
   virtual Wayland pointer; the measured wheel-to-render time was 0.39-0.47 ms
   on the fixture. Focus rings were checked with a real `Tab` key press.
-  Screenshots in `docs/screenshots/` are from an earlier round and do not
-  show the new Statistics tab yet.
+  Screenshots in `docs/screenshots/` are from an earlier round and show the
+  older card and tab UI; they were not refreshed this round.
+- ProjMap has one calm dark theme. Contrast was tightened for text, muted
+  labels, cards, buttons and light-colour badges and accent buttons; no light
+  theme was added.
 - ProjMap never scans `~/Work` or `~/Deebuff` for the project map, and never
   moves them. `~/Work/desktop` is only used as the read-only Freebuff
   Desktop list.

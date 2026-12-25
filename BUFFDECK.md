@@ -181,7 +181,9 @@ should fit that role: light, local, read-only toward other tools.
 - BuffDeck helper: `buffdeck-msg` on PATH, else `<home>/bin/buffdeck-msg`.
 - BuffDeck status: `buffdeck --fleet-json` (`PROJMAP_BUFFDECK_BIN` or
   `buffdeck` on PATH). One quiet line on the project page when an account
-  cwd matches the folder.
+  cwd matches the folder. ProjMap skips the call when BuffDeck is not
+  running (`ctl.env` missing), runs it off the UI thread, and refreshes it
+  slowly (15 s) only when a project page or a pinned card needs it.
 - Project id: `.freebuff/project-id`.
 - Bufferx: `registry.json` + `live-copy/*.json` under `PROJMAP_FBX_DIR` >
   `$XDG_CONFIG_HOME/fbx` > `~/.config/fbx` (or `FBX_LIVE_COPY_DIR` for the

@@ -12,13 +12,66 @@ Detailed handoff for the next dev session. Read this before you change code.
 - Binary: `~/Projects/projmap/target/release/projmap`.
 - Launcher: `~/.local/share/applications/projmap.desktop`.
 - GUI was checked on screen in private headless sway at 700x1000, 1200x900
-  and 1600x1000 this round (plus 907x1006, 1200x1400, 1600x520, 700x2400 and
+  and 1600x1000 this round (home, pinned grid, cards, empty state, project
+  Overview and Statistics; plus 907x1006, 1200x1400, 1600x520, 700x2400 and
   1600x1700 in earlier rounds). Screenshots in `docs/screenshots/`
   (`home.png`, `project.png`, `quick-jump.png`, `help.png`) are from an
-  earlier round and do not show the Statistics tab yet.
+  earlier round and show older cards/tabs; they were not refreshed.
 
 ## What changed in the latest rounds
 
+- Speed and UI pass (Dec 25, branch `improve-home-clarity`):
+  - Fixed wait found: `buffdeck --fleet-json` takes about 451 ms and ran at
+    start and in the 5 s live poll even when BuffDeck was closed (`ctl.env`
+    missing). `buffdeck_sessions()` now returns empty unless
+    `buffdeck_running()`, `buffdeck_supports_open_folder()` skips the helper
+    when closed, and fleet rows load lazily (`spawn_deck_fetch`) only when a
+    project page is open or a pin needs them, on a slow 15 s loop.
+  - Staged load: stage 1 (`load_stats_live`) applies folder stats plus fast
+    live reads (HUD, Bufferx, Deck rows, Desktop list); stage 2 (`load_tokens`)
+    applies token logs after. Both are off the UI thread; the first cards
+    still paint from `app-cache.json` (v1 now also stores `saved_unix`,
+    `stats_mtime` and the token fingerprint cache).
+  - Folder scan cache: `CACHE_TTL_SECS = 30`; `load_stats_live` reuses saved
+    stats when they are fresh, the project folder mtime matches and the run
+    is not forced. `Ctrl+R` forces a full rescan. New `stats::dir_mtime`.
+  - Token cache: `TokenCacheEntry { files: Vec<(chat, mtime_secs, size)>,
+    usage }` keyed by `token_cache_key(manicode, folder)`. Unchanged logs
+    skip file reads; log lines are scanned with byte search (`has_bytes`) and
+    only parsed as UTF-8 when needed. New `chat_log_fingerprint`,
+    `token_usage_many_cached`; old `token_usage_many` kept as a wrapper.
+  - Project open no longer runs `refresh_stats` or sync `dir_size`; git
+    detail stays sync, full folder size runs in `spawn_detail_disk`.
+  - List hot path: `ensure_order`, `visible_indices`, `ensure_frecency` and
+    `palette_indices` return registry indexes (no `Project` clones); lowercase
+    name/path index and sort order are cached by `data_rev` + `order_mode`,
+    so typing or polling does not re-sort. `empty_stats()` is a static
+    `OnceLock`. Render resolves indices before borrowing projects.
+  - UI: compact 2x2 card stat strip (`stat_cell`: visits, CLI chats, CLI
+    messages, tokens; `Not known` when missing), stronger `#1` accent chip
+    and border, pinned cards in a 1-3 column grid (3 wide, 2 laptop, 1 narrow)
+    with compact setup line (`✓`/`✕`) and larger name, sort heading row above
+    the grid, `MOST WORKED ON` heading matches the active sort, pinned section
+    hidden during search or non-All views, Statistics tab split into
+    **Visits and time** and **Git and activity** cards plus **Tokens and
+    chats**, shorter tile labels, clearer empty states with title, reason and
+    action button, `action_plain` uses CARD_HI with hover border, focusable
+    card Details/Pin buttons. In-app help mentions sort and pins.
+  - Measured with `PROJMAP_PERF=1` on the real map (52 projects, 291 MB CLI
+    logs, headless sway 1200x900, temp cache, same 3 s wait, old binary
+    saved): first render 115-120 ms before, 114-117 ms after; fresh stats
+    `background_loaded_ms` 588 ms cold / 572-585 ms warm before, 214 ms cold /
+    88 ms warm after; token load 238 ms cold (scan) and 0.5 ms warm from the
+    fingerprint cache; 4000-file folder tree 523 ms before, 101-108 ms after;
+    idle RSS 246-248 MB before, 241-248 MB after (warm ~241 MB); binary
+    22,041,672 bytes before, 22,101,064 bytes after (+59 KB); cache 105 KB
+    (was 97 KB).
+  - Checks: `cargo test --release` 44 pass, clippy clean, fmt clean.
+  - UI viewed at 1600x1000, 1200x900 and 700x1000 (home, pinned grid, cards,
+    empty Resting state, project Overview, Statistics tab) with a fixture and
+    virtual pointer. Not done on purpose: no light theme (one dark theme,
+    contrast tightened), docs screenshots not refreshed, token logs still load
+    in full because cards show them (deferred only by stage 2), no new deps.
 - Statistics, UI and cleanup pass (Dec 25, branch `improve-home-clarity`):
   - Data: `TokenUsage` in `src/projects.rs` now has `messages` and counts
     `chats` for every chat folder with `log.jsonl` (not only chats with

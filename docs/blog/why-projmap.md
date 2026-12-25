@@ -19,8 +19,13 @@ The home screen shows each project as a card. A card has:
   `No git repo`, `Needs setup`, `Resting`;
 - one next step in simple words;
 - a tiny 14-day activity chart;
-- a few numbers: files, lines, commits, visits, CLI chats and messages, and
-  tokens from Freebuff CLI summary calls when the logs have them.
+- a compact 2x2 statistics strip: visits, CLI chats, CLI messages, and
+  tokens from Freebuff CLI summary calls when the logs have them;
+- files, lines and commits under the bars.
+
+Pinned projects sit in a 1-3 column grid at the top of the home view, and the
+card grid names its active sort (`MOST WORKED ON FIRST`). The top card has an
+accent `#1` chip.
 
 Each project page has two tabs: **Overview** with a short statistics summary
 and the full details, and **Statistics** with visits and opens, chats and
@@ -41,8 +46,12 @@ README that actually says something. It is not a grade. It is a nudge.
 
 The scan is fast because it skips `.git`, `target`, `node_modules`, build
 folders and binaries, stops after 4000 files, and caches every project's
-stats in memory. Stats refresh on select, create, fix or `Ctrl+R`. The draw
-loop does not read files.
+stats in memory. On start, cards paint from the small local cache; folder
+stats and live sessions load first, then token logs, all off the UI thread.
+Folder scans reuse cached stats for 30 seconds when the folder mtime is
+unchanged, and token logs are cached by a fingerprint of chat folder, mtime
+and size, so unchanged logs are not read again. `Ctrl+R` forces a full scan.
+The draw loop does not read files and does not re-sort on each keystroke.
 
 ## Quick jump that learns
 

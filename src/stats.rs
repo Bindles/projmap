@@ -789,6 +789,17 @@ pub fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -
     slots.into_iter().flatten().collect()
 }
 
+/// Last changed time of a project folder (unix seconds, 0 when unknown).
+/// Used with a short TTL to skip a folder scan when nothing changed.
+pub fn dir_mtime(path: &Path) -> u64 {
+    fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// Run `project_stats` for many paths in parallel (one worker per core).
 pub fn project_stats_many(paths: &[String]) -> HashMap<String, ProjectStats> {
     parallel_map(paths, |p| project_stats(Path::new(p)))

@@ -88,7 +88,7 @@
           </div>
           <div class="mock-tabs">
             <span style="font-weight:700;letter-spacing:.08em;font-size:10px">SORT</span>
-            <span class="tab">Name</span><span class="tab">Health</span><span class="tab active">Recent</span>
+            <span class="tab active">Most worked on</span><span class="tab">Name</span><span class="tab">Health</span><span class="tab">Recent</span>
             <span style="margin-left:auto">showing 6</span>
           </div>
           <div class="mock-cards">
@@ -135,7 +135,7 @@
     <div class="wrap">
       <p class="eyebrow">Real screens</p>
       <h2>Built, not just drawn</h2>
-      <p class="sub">Real screenshots from the app: the card home with the Freebuff Desktop list, a project page, Quick jump, and the shortcut help panel.</p>
+      <p class="sub">Real screenshots from an earlier pass: the card home with the Freebuff Desktop list, a project page, Quick jump, and the shortcut help panel. The current build adds a compact 2x2 stat strip on cards, a 1-3 column pinned grid, a sort heading and tidier Statistics cards.</p>
       <div class="shots">
         <figure>
           <img src="screenshots/home.png" alt="ProjMap home with project cards and the Freebuff Desktop list" loading="lazy">
@@ -181,7 +181,11 @@
         </div>
         <div class="feature">
           <h3><span class="dot" style="background:var(--accent)"></span>Per-project statistics</h3>
-          <p>Every project page has an Overview with a short statistics summary and a full <strong>Statistics</strong> tab: visits and opens, Freebuff CLI chats and messages, tokens from summary calls, commits, commits and active days in the last 7 and 30 days, branch, uncommitted state, and first and last seen. Time spent is not tracked. Missing numbers read <strong>Not known</strong>; nothing is estimated.</p>
+          <p>Every card has a compact 2x2 stat strip: visits, CLI chats, CLI messages and tokens from Freebuff CLI summary calls. Each project page has an Overview with a short statistics summary and a full <strong>Statistics</strong> tab, split into tidy <strong>Visits and time</strong>, <strong>Git and activity</strong> and <strong>Tokens and chats</strong> cards: visits and opens, chats and messages, tokens, commits, active days in the last 7 and 30 days, branch, uncommitted state, and first and last seen. Time spent is not tracked. Missing numbers read <strong>Not known</strong>; nothing is estimated.</p>
+        </div>
+        <div class="feature">
+          <h3><span class="dot" style="background:var(--accent)"></span>Faster start, lighter work</h3>
+          <p>Cards show first from a small cache. Folder stats and live sessions load first, token logs next, all off the UI thread. Token logs are cached by a log fingerprint, folder scans reuse results for 30 seconds, BuffDeck starts only when it is running, folder sizes are measured in the background, and sort order is cached instead of rebuilt on each keypress. On the real map, fresh stats arrive in 88 ms warm (was 572-585 ms) and a 4000-file folder tree lists in about 101-108 ms (was 523 ms).</p>
         </div>
         <div class="feature">
           <h3><span class="dot" style="background:var(--green)"></span>Keyboard focus and smooth wheel</h3>

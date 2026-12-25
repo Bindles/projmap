@@ -13,15 +13,15 @@ use projects::{
     buffdeck_supports_open_folder, ensure_structure, fbx_line_for, fbx_projects, fbx_registry_path,
     freebuff_desktop_status, freebuff_live_sessions, freebuff_lock, freebuff_projects,
     freebuff_state_path, git_detail, group_hud_sessions, hud_sessions_for, make_first_commit,
-    manicode_dir, moved_path_for, token_usage_many, BuffdeckSession, FbxProject, FreebuffProject,
-    GitDetail, HudSession, Registry, TokenUsage, MAX_PINNED,
+    manicode_dir, moved_path_for, token_usage_many_cached, BuffdeckSession, FbxProject,
+    FreebuffProject, GitDetail, HudSession, Registry, TokenCacheEntry, TokenUsage, MAX_PINNED,
 };
 use serde::{Deserialize, Serialize};
 use stats::{
-    date_text, dir_size, empty_project_stats, fun_line, health_breakdown, human_bytes, human_count,
-    human_tokens, is_stale, lang_color, measure_dirs_many, most_worked_score, now_secs,
-    project_stats, project_stats_many, rank_color, relative_time, work_summary, LangSlice,
-    ProjectStats,
+    date_text, dir_mtime, dir_size, empty_project_stats, fun_line, health_breakdown, human_bytes,
+    human_count, human_tokens, is_stale, lang_color, measure_dirs_many, most_worked_score,
+    now_secs, project_stats, project_stats_many, rank_color, relative_time, work_summary,
+    LangSlice, ProjectStats,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -63,6 +63,8 @@ const RED: u32 = 0xef7b86;
 const UI_FONT: &str = "Adwaita Sans";
 const MONO_FONT: &str = "Adwaita Mono";
 const DAY: u64 = 86_400;
+/// Short TTL for the saved folder scan: reuse cached stats when unchanged.
+const CACHE_TTL_SECS: u64 = 30;
 
 #[derive(Clone, Copy, PartialEq)]
 enum SortMode {
@@ -79,6 +81,14 @@ impl SortMode {
             SortMode::Health => "Health",
             SortMode::Recent => "Recent",
             SortMode::MostWorked => "Most worked on",
+        }
+    }
+    fn heading(self) -> &'static str {
+        match self {
+            SortMode::MostWorked => "MOST WORKED ON FIRST",
+            SortMode::Name => "SORTED BY NAME",
+            SortMode::Health => "SORTED BY HEALTH",
+            SortMode::Recent => "SORTED BY RECENT OPENS",
         }
     }
 }
@@ -366,6 +376,30 @@ fn project_status(missing: bool, s: &ProjectStats) -> (String, u32, String) {
     }
 }
 
+/// One label + value cell in a compact card statistics strip.
+fn stat_cell(label_text: &'static str, value: String, color: u32) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(1.))
+        .flex_1()
+        .min_w(px(88.))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(DIM))
+                .child(label_text),
+        )
+        .child(
+            div()
+                .font_family(MONO_FONT)
+                .text_xs()
+                .text_color(rgb(color))
+                .child(value),
+        )
+}
+
 /// One small mono line for card notes.
 fn mono_line(text: String, color: u32) -> Div {
     div()
@@ -634,13 +668,13 @@ fn action_plain(id: impl Into<ElementId>, text: &'static str) -> Stateful<Div> {
         .px_3()
         .py_2()
         .rounded_md()
-        .bg(rgb(CARD))
+        .bg(rgb(CARD_HI))
         .border_1()
         .border_color(rgb(BORDER))
         .text_color(rgb(TEXT))
         .text_sm()
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(HOVER)))
+        .hover(|s| s.bg(rgb(HOVER)).border_color(rgb(0x3a5261)))
         .active(|s| s.opacity(0.82))
         .child(text)
 }
@@ -885,6 +919,7 @@ fn stat_tile(
         .w(px(width))
         .flex_none()
         .min_w_0()
+        .min_h(px(104.))
         .p_3()
         .rounded_lg()
         .bg(rgb(CARD))
@@ -900,7 +935,14 @@ fn stat_tile(
                 .truncate()
                 .child(value),
         )
-        .child(div().text_xs().text_color(rgb(DIM)).truncate().child(sub))
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(DIM))
+                .w_full()
+                .min_w_0()
+                .child(sub),
+        )
         .child(
             div()
                 .text_xs()
@@ -1347,12 +1389,12 @@ fn pinned_card(
     s: &ProjectStats,
     hud: Vec<HudSession>,
     deck_line: Option<String>,
-    token_use: Option<TokenUsage>,
+    token_use: Option<&TokenUsage>,
     cx: &mut Context<ProjMapApp>,
 ) -> Div {
     let name = p.name.clone();
     let path_str = p.path.clone();
-    let (headline, scolor, next_step) = project_status(p.missing, s);
+    let (headline, scolor, _next_step) = project_status(p.missing, s);
     let hc = rank_color(s.health);
     let ring = health_parts(s.health);
     let working = hud.iter().filter(|h| h.status == "working").count();
@@ -1418,9 +1460,9 @@ fn pinned_card(
     if s.dirty {
         meta_parts.push("uncommitted changes".into());
     }
-    let mark = |b: bool| if b { "yes" } else { "no" };
+    let mark = |b: bool| if b { "✓" } else { "✕" };
     let setup_line = format!(
-        "Setup  README {} · AGENTS {} · TODO {} · git {} · {}",
+        "Setup: README {} · AGENTS {} · TODO {} · git {} · {}",
         mark(s.setup.readme),
         mark(s.setup.agents),
         mark(s.setup.todo),
@@ -1495,7 +1537,7 @@ fn pinned_card(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_lg()
+                                        .text_xl()
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(rgb(TEXT))
                                         .child(name),
@@ -1569,7 +1611,6 @@ fn pinned_card(
                         .child(format!("Development: {dev_label}")),
                 ),
         )
-        .child(div().text_xs().text_color(rgb(DIM)).child(next_step))
         .child(div().text_xs().text_color(rgb(TEXT)).child(dev_detail))
         .child(mini_activity(s, 20.))
         .child(
@@ -1602,16 +1643,19 @@ fn pinned_card(
                     .child(deck_line.unwrap_or_default()),
             )
         })
-        .when(token_use.as_ref().is_some_and(|t| t.has_tokens()), |this| {
-            let t = token_use.clone().unwrap_or_default();
-            this.child(mono_line(format!("Tokens: {}", token_summary(&t)), ACCENT))
+        .when(token_use.is_some_and(|t| t.has_tokens()), |this| {
+            let text = token_use
+                .filter(|t| t.has_tokens())
+                .map(|t| format!("Tokens: {}", token_summary(t)))
+                .unwrap_or_default();
+            this.child(mono_line(text, ACCENT))
         })
-        .when(token_use.as_ref().is_some_and(|t| t.chats > 0), |this| {
-            let t = token_use.clone().unwrap_or_default();
-            this.child(mono_line(
-                format!("Freebuff CLI logs: {}", chat_summary(&t)),
-                DIM,
-            ))
+        .when(token_use.is_some_and(|t| t.chats > 0), |this| {
+            let text = token_use
+                .filter(|t| t.chats > 0)
+                .map(|t| format!("Freebuff CLI logs: {}", chat_summary(t)))
+                .unwrap_or_default();
+            this.child(mono_line(text, DIM))
         })
         .child(
             div()
@@ -1679,6 +1723,23 @@ struct ProjMapApp {
     moved_links: HashMap<String, String>,
     /// Read-only token totals from Freebuff CLI chat log summary calls.
     tokens: HashMap<String, TokenUsage>,
+    /// Chat-log fingerprints for the token cache (unchanged logs are skipped).
+    token_cache: HashMap<String, TokenCacheEntry>,
+    /// Folder mtime per project path, saved with the short-TTL scan cache.
+    stats_mtime: HashMap<String, u64>,
+    /// Lowercase name and path per registry project (same order).
+    lower: Vec<(String, String)>,
+    /// Sorted registry indices for the current sort mode and data revision.
+    order: Vec<usize>,
+    order_mode: Option<SortMode>,
+    order_rev: u64,
+    /// Sorted registry indices by frecency for quick jump.
+    frecency_order: Vec<usize>,
+    frecency_rev: u64,
+    /// Bumped when data that affects list order or search changes.
+    data_rev: u64,
+    /// True while `buffdeck --fleet-json` runs in the background.
+    deck_fetching: bool,
     celebrate: Option<String>,
     create_error: Option<String>,
     add_error: Option<String>,
@@ -1706,15 +1767,31 @@ struct ProjMapApp {
 }
 
 /// Saved stats and token totals so the next start can paint cards at once.
-/// The fresh numbers are always recomputed in the background after start.
+/// The fresh numbers are always checked in the background after start.
 #[derive(Serialize, Deserialize, Default)]
 struct AppCache {
     #[serde(default)]
     version: u32,
     #[serde(default)]
+    saved_unix: u64,
+    #[serde(default)]
     stats: HashMap<String, ProjectStats>,
     #[serde(default)]
+    stats_mtime: HashMap<String, u64>,
+    #[serde(default)]
     tokens: HashMap<String, TokenUsage>,
+    #[serde(default)]
+    token_cache: HashMap<String, TokenCacheEntry>,
+}
+
+#[derive(Serialize)]
+struct AppCacheRef<'a> {
+    version: u32,
+    saved_unix: u64,
+    stats: &'a HashMap<String, ProjectStats>,
+    stats_mtime: &'a HashMap<String, u64>,
+    tokens: &'a HashMap<String, TokenUsage>,
+    token_cache: &'a HashMap<String, TokenCacheEntry>,
 }
 
 fn cache_file() -> std::path::PathBuf {
@@ -1745,17 +1822,25 @@ fn load_cache() -> Option<AppCache> {
     Some(cache)
 }
 
-fn save_cache(stats: &HashMap<String, ProjectStats>, tokens: &HashMap<String, TokenUsage>) {
+fn save_cache(
+    stats: &HashMap<String, ProjectStats>,
+    tokens: &HashMap<String, TokenUsage>,
+    stats_mtime: &HashMap<String, u64>,
+    token_cache: &HashMap<String, TokenCacheEntry>,
+) {
     let path = cache_file();
     if let Some(dir) = path.parent() {
         if std::fs::create_dir_all(dir).is_err() {
             return;
         }
     }
-    let cache = AppCache {
+    let cache = AppCacheRef {
         version: 1,
-        stats: stats.clone(),
-        tokens: tokens.clone(),
+        saved_unix: now_secs(),
+        stats,
+        stats_mtime,
+        tokens,
+        token_cache,
     };
     if let Ok(text) = serde_json::to_string(&cache) {
         let tmp = path.with_extension("json.tmp");
@@ -1765,86 +1850,230 @@ fn save_cache(stats: &HashMap<String, ProjectStats>, tokens: &HashMap<String, To
     }
 }
 
-type LoadedData = (
-    HashMap<String, ProjectStats>,
-    HashMap<String, TokenUsage>,
-    Vec<FreebuffProject>,
-    bool,
-    Vec<BuffdeckSession>,
-    Vec<HudSession>,
-    Vec<FbxProject>,
-);
+/// Fast, read-only live sources (no subprocesses).
+struct LiveData {
+    desk: Vec<FreebuffProject>,
+    buffdeck_open: bool,
+    hud: Vec<HudSession>,
+    fbx: Vec<FbxProject>,
+}
 
-/// Read every heavy source off the UI thread. Stats, token logs and live
-/// sessions run side by side, so the slowest one sets the wait time.
-fn load_heavy(
+/// Scan project folders in parallel and read the fast live sources. Cached
+/// stats are reused when the cache is younger than the short TTL and the
+/// project folder has the same mtime; `force` skips the reuse.
+fn load_stats_live(
     paths: Vec<String>,
-    load_projects: Vec<projects::Project>,
+    prev_stats: HashMap<String, ProjectStats>,
+    prev_mtimes: HashMap<String, u64>,
+    saved_unix: u64,
+    force: bool,
     desk_dir: std::path::PathBuf,
-) -> LoadedData {
-    let manicode = manicode_dir();
-    std::thread::scope(|scope| {
-        let stats_h = scope.spawn(|| project_stats_many(&paths));
-        let tokens_h = scope.spawn(|| token_usage_many(&load_projects, &manicode));
-        let live_h = scope.spawn(|| {
+) -> (
+    HashMap<String, ProjectStats>,
+    HashMap<String, u64>,
+    LiveData,
+) {
+    let now = now_secs();
+    let fresh = !force && saved_unix > 0 && now.saturating_sub(saved_unix) <= CACHE_TTL_SECS;
+    let mut stats = HashMap::with_capacity(paths.len());
+    let mut mtimes = HashMap::with_capacity(paths.len());
+    let mut to_scan = Vec::new();
+    for p in &paths {
+        let mt = dir_mtime(Path::new(p));
+        mtimes.insert(p.clone(), mt);
+        if fresh && prev_mtimes.get(p) == Some(&mt) {
+            if let Some(s) = prev_stats.get(p) {
+                stats.insert(p.clone(), s.clone());
+                continue;
+            }
+        }
+        to_scan.push(p.clone());
+    }
+    let live = std::thread::scope(|scope| {
+        let live_h = scope.spawn(move || {
             let desk = freebuff_projects(&desk_dir);
             let buffdeck_open = buffdeck_supports_open_folder();
-            let deck_sessions = buffdeck_bin()
-                .map(|b| buffdeck_sessions(&b))
-                .unwrap_or_default();
             let hud = freebuff_live_sessions();
             let fbx = fbx_projects(&fbx_registry_path());
-            (desk, buffdeck_open, deck_sessions, hud, fbx)
+            LiveData {
+                desk,
+                buffdeck_open,
+                hud,
+                fbx,
+            }
         });
-        let stats = stats_h.join().unwrap_or_default();
-        let tokens = tokens_h.join().unwrap_or_default();
-        let (desk, buffdeck_open, deck_sessions, hud, fbx) = live_h.join().unwrap_or_default();
-        (stats, tokens, desk, buffdeck_open, deck_sessions, hud, fbx)
-    })
+        stats.extend(project_stats_many(&to_scan));
+        live_h.join().unwrap_or(LiveData {
+            desk: Vec::new(),
+            buffdeck_open: false,
+            hud: Vec::new(),
+            fbx: Vec::new(),
+        })
+    });
+    (stats, mtimes, live)
+}
+
+/// Read the token logs off the UI thread. Unchanged chat logs are reused
+/// from the fingerprint cache.
+fn load_tokens(
+    load_projects: Vec<projects::Project>,
+    prev: HashMap<String, TokenCacheEntry>,
+) -> (
+    HashMap<String, TokenUsage>,
+    HashMap<String, TokenCacheEntry>,
+    f64,
+) {
+    let start = Instant::now();
+    let manicode = manicode_dir();
+    let (tokens, cache) = token_usage_many_cached(&load_projects, &manicode, &prev);
+    (tokens, cache, start.elapsed().as_secs_f64() * 1000.0)
+}
+
+/// Static empty stats so the draw loop does not allocate one per frame.
+fn empty_stats() -> &'static ProjectStats {
+    static EMPTY: OnceLock<ProjectStats> = OnceLock::new();
+    EMPTY.get_or_init(empty_project_stats)
 }
 
 impl ProjMapApp {
-    /// Store freshly loaded data, rebuild links and save the cache.
-    fn apply_loaded(
+    /// Save the stats, token and fingerprint caches.
+    fn save_cache(&self) {
+        save_cache(
+            &self.stats,
+            &self.tokens,
+            &self.stats_mtime,
+            &self.token_cache,
+        );
+    }
+
+    fn bump_data(&mut self) {
+        self.data_rev = self.data_rev.wrapping_add(1);
+    }
+
+    /// Rebuild lowercase name/path index after the project list changes.
+    fn reindex(&mut self) {
+        self.lower = self
+            .registry
+            .projects
+            .iter()
+            .map(|p| (p.name.to_lowercase(), p.path.to_lowercase()))
+            .collect();
+        self.bump_data();
+    }
+
+    /// Store fresh folder stats and fast live sources. Tokens arrive in a
+    /// second step so cards show stats sooner.
+    fn apply_stats_live(
         &mut self,
-        loaded: LoadedData,
+        stats: HashMap<String, ProjectStats>,
+        mtimes: HashMap<String, u64>,
+        live: LiveData,
         desk_dir_short: Option<String>,
         status: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let (stats, tokens, desk, buffdeck_open, deck_sessions, hud, fbx) = loaded;
         self.stats = stats;
-        self.tokens = tokens;
-        self.desk = desk;
-        self.buffdeck_open = buffdeck_open;
-        self.deck_sessions = deck_sessions;
-        self.hud = hud;
-        self.fbx = fbx;
+        self.stats_mtime = mtimes;
+        self.desk = live.desk;
+        self.buffdeck_open = live.buffdeck_open;
+        self.hud = live.hud;
+        self.fbx = live.fbx;
+        if !self.buffdeck_open {
+            self.deck_sessions.clear();
+        }
         self.desk_sizes.clear();
         if let Some(d) = desk_dir_short {
             self.desk_dir_short = d;
         }
         self.rebuild_links();
-        save_cache(&self.stats, &self.tokens);
+        self.bump_data();
+        self.save_cache();
+        if self.buffdeck_open
+            && (self.selected.is_some() || self.registry.projects.iter().any(|p| p.pinned))
+        {
+            self.spawn_deck_fetch(cx);
+        }
         match status {
             Some(msg) => self.set_status(msg, false, cx),
             None => cx.notify(),
         }
     }
 
+    /// Store freshly loaded token totals and the new fingerprint cache.
+    fn apply_tokens(
+        &mut self,
+        tokens: HashMap<String, TokenUsage>,
+        cache: HashMap<String, TokenCacheEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = tokens != self.tokens;
+        self.tokens = tokens;
+        self.token_cache = cache;
+        self.save_cache();
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Read BuffDeck account rows in the background. Skipped when BuffDeck is
+    /// closed; never blocks cards or the 5 s live poll.
+    fn spawn_deck_fetch(&mut self, cx: &mut Context<Self>) {
+        if !self.buffdeck_open || self.deck_fetching {
+            return;
+        }
+        let Some(bin) = buffdeck_bin() else {
+            self.deck_sessions.clear();
+            return;
+        };
+        self.deck_fetching = true;
+        cx.spawn(async move |this, cx| {
+            let work = cx
+                .background_executor()
+                .spawn(async move { buffdeck_sessions(&bin) });
+            let sessions = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.deck_fetching = false;
+                if sessions != this.deck_sessions {
+                    this.deck_sessions = sessions;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let new_start = Instant::now();
         let registry = Registry::load();
         let paths: Vec<String> = registry.projects.iter().map(|p| p.path.clone()).collect();
+        let path_set: std::collections::HashSet<&String> = paths.iter().collect();
         let cached = load_cache();
-        let mut stats = cached.as_ref().map(|c| c.stats.clone()).unwrap_or_default();
-        stats.retain(|path, _| paths.iter().any(|p| p == path));
-        let mut tokens = cached
-            .as_ref()
-            .map(|c| c.tokens.clone())
-            .unwrap_or_default();
-        tokens.retain(|path, _| paths.iter().any(|p| p == path));
+        let saved_unix = cached.as_ref().map(|c| c.saved_unix).unwrap_or(0);
+        let fresh_cache = saved_unix > 0 && now_secs().saturating_sub(saved_unix) <= CACHE_TTL_SECS;
+        let (mut stats, mut tokens, prev_mtimes, prev_token_cache) = match cached {
+            Some(c) => (c.stats, c.tokens, c.stats_mtime, c.token_cache),
+            None => (
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+            ),
+        };
+        stats.retain(|path, _| path_set.contains(path));
+        tokens.retain(|path, _| path_set.contains(path));
         let had_cache = !stats.is_empty();
+        // Reuse fresh scans for unchanged folders; force a full scan for a
+        // stale cache or Ctrl+R.
+        let prev_stats = if fresh_cache {
+            stats.clone()
+        } else {
+            HashMap::new()
+        };
+        let prev_mtimes = if fresh_cache {
+            prev_mtimes
+        } else {
+            HashMap::new()
+        };
         let desk_dir = freebuff_state_path();
         let desk_dir_short = short_path(
             &desk_dir
@@ -1855,6 +2084,11 @@ impl ProjMapApp {
         );
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        let lower = registry
+            .projects
+            .iter()
+            .map(|p| (p.name.to_lowercase(), p.path.to_lowercase()))
+            .collect();
         let app = Self {
             registry,
             selected: None,
@@ -1866,6 +2100,16 @@ impl ProjMapApp {
             query: String::new(),
             sort: SortMode::MostWorked,
             tokens,
+            token_cache: HashMap::new(),
+            stats_mtime: HashMap::new(),
+            lower,
+            order: Vec::new(),
+            order_mode: None,
+            order_rev: u64::MAX,
+            frecency_order: Vec::new(),
+            frecency_rev: u64::MAX,
+            data_rev: 0,
+            deck_fetching: false,
             palette: false,
             palette_query: String::new(),
             palette_idx: 0,
@@ -1907,16 +2151,21 @@ impl ProjMapApp {
                 .unwrap_or(0.0),
             app.stats.len()
         ));
-        // Read stats, token logs, live sessions and BuffDeck off the UI thread
-        // so the first cards paint at once. Fresh data replaces the cache when
-        // this finishes.
+        // Stage 1: folder stats and fast live reads. Fresh stats replace the
+        // cached cards without waiting for token logs or BuffDeck.
         let load_paths = paths;
-        let load_projects = app.registry.projects.clone();
         cx.spawn(async move |this, cx| {
-            let work = cx
-                .background_executor()
-                .spawn(async move { load_heavy(load_paths, load_projects, desk_dir) });
-            let loaded = work.await;
+            let work = cx.background_executor().spawn(async move {
+                load_stats_live(
+                    load_paths,
+                    prev_stats,
+                    prev_mtimes,
+                    saved_unix,
+                    false,
+                    desk_dir,
+                )
+            });
+            let (stats, mtimes, live) = work.await;
             let _ = this.update(cx, |this, cx| {
                 let status = if !had_cache && this.status.is_empty() {
                     let count = this.registry.projects.len();
@@ -1924,10 +2173,27 @@ impl ProjMapApp {
                 } else {
                     None
                 };
-                this.apply_loaded(loaded, None, status, cx);
+                this.apply_stats_live(stats, mtimes, live, None, status, cx);
                 perf_log(format!(
                     "background_loaded_ms={:.1}",
                     new_start.elapsed().as_secs_f64() * 1000.0
+                ));
+            });
+        })
+        .detach();
+        // Stage 2: token logs (cached by chat-log fingerprint).
+        let token_projects = app.registry.projects.clone();
+        cx.spawn(async move |this, cx| {
+            let work = cx
+                .background_executor()
+                .spawn(async move { load_tokens(token_projects, prev_token_cache) });
+            let (tokens, cache, ms) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.apply_tokens(tokens, cache, cx);
+                perf_log(format!(
+                    "tokens_loaded_ms={:.1} scan_ms={:.1}",
+                    new_start.elapsed().as_secs_f64() * 1000.0,
+                    ms
                 ));
             });
         })
@@ -1939,18 +2205,31 @@ impl ProjMapApp {
             let live = cx.background_executor().spawn(async move {
                 let hud = freebuff_live_sessions();
                 let buffdeck_open = buffdeck_supports_open_folder();
-                let deck_sessions = buffdeck_bin()
-                    .map(|b| buffdeck_sessions(&b))
-                    .unwrap_or_default();
-                (hud, buffdeck_open, deck_sessions)
+                (hud, buffdeck_open)
             });
-            let (hud, buffdeck_open, deck_sessions) = live.await;
+            let (hud, buffdeck_open) = live.await;
             if this
-                .update(cx, |this, cx| {
-                    this.apply_live(hud, buffdeck_open, deck_sessions, cx)
-                })
+                .update(cx, |this, cx| this.apply_live(hud, buffdeck_open, cx))
                 .is_err()
             {
+                break;
+            }
+        })
+        .detach();
+        // BuffDeck account rows refresh slowly, in the background, and only
+        // when it is running and a page or pinned card shows them.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_secs(15))
+                .await;
+            let res = this.update(cx, |this, cx| {
+                if this.buffdeck_open
+                    && (this.selected.is_some() || this.registry.projects.iter().any(|p| p.pinned))
+                {
+                    this.spawn_deck_fetch(cx);
+                }
+            });
+            if res.is_err() {
                 break;
             }
         })
@@ -1958,19 +2237,14 @@ impl ProjMapApp {
         app
     }
 
-    fn apply_live(
-        &mut self,
-        hud: Vec<HudSession>,
-        buffdeck_open: bool,
-        deck_sessions: Vec<BuffdeckSession>,
-        cx: &mut Context<Self>,
-    ) {
-        let changed = hud != self.hud
-            || buffdeck_open != self.buffdeck_open
-            || deck_sessions != self.deck_sessions;
+    fn apply_live(&mut self, hud: Vec<HudSession>, buffdeck_open: bool, cx: &mut Context<Self>) {
+        let mut changed = hud != self.hud || buffdeck_open != self.buffdeck_open;
         self.hud = hud;
         self.buffdeck_open = buffdeck_open;
-        self.deck_sessions = deck_sessions;
+        if !buffdeck_open && !self.deck_sessions.is_empty() {
+            self.deck_sessions.clear();
+            changed = true;
+        }
         if changed {
             cx.notify();
         }
@@ -1981,10 +2255,10 @@ impl ProjMapApp {
     fn poll_live(&mut self, cx: &mut Context<Self>) {
         let hud = freebuff_live_sessions();
         let buffdeck_open = buffdeck_supports_open_folder();
-        let deck_sessions = buffdeck_bin()
-            .map(|b| buffdeck_sessions(&b))
-            .unwrap_or_default();
-        self.apply_live(hud, buffdeck_open, deck_sessions, cx);
+        self.apply_live(hud, buffdeck_open, cx);
+        if self.buffdeck_open {
+            self.spawn_deck_fetch(cx);
+        }
     }
 
     /// Pin or unpin an app (max 4). Pinned apps show in detail at the top.
@@ -1996,7 +2270,11 @@ impl ProjMapApp {
             .find(|p| p.path == path)
             .map(|p| p.name.clone())
             .unwrap_or_else(|| path.clone());
-        match self.registry.toggle_pin(&path) {
+        let res = self.registry.toggle_pin(&path);
+        if res.is_ok() {
+            self.bump_data();
+        }
+        match res {
             Ok(true) => self.set_status(
                 format!("Pinned {name}. Pinned apps show at the top (max {MAX_PINNED})."),
                 false,
@@ -2050,6 +2328,8 @@ impl ProjMapApp {
     fn refresh_stats(&mut self, path: &str) {
         self.stats
             .insert(path.to_string(), project_stats(Path::new(path)));
+        self.stats_mtime
+            .insert(path.to_string(), dir_mtime(Path::new(path)));
         match freebuff_lock(Path::new(path)) {
             Some(id) => {
                 self.ids.insert(path.to_string(), id);
@@ -2058,104 +2338,148 @@ impl ProjMapApp {
                 self.ids.remove(path);
             }
         }
+        self.bump_data();
     }
 
-    fn empty_stats() -> ProjectStats {
-        empty_project_stats()
-    }
-
-    fn visible_projects(&self) -> Vec<projects::Project> {
-        let q: Vec<char> = self.query.trim().to_lowercase().chars().collect();
-        let empty = Self::empty_stats();
-        let mut list: Vec<(projects::Project, String)> = self
-            .registry
-            .projects
-            .iter()
-            .filter_map(|p| {
-                let st = self.stats.get(&p.path).unwrap_or(&empty);
-                if !matches_view(self.view, st) {
-                    return None;
-                }
-                let lower = p.name.to_lowercase();
-                let path_lower = p.path.to_lowercase();
-                if !card_matches_search(&q, &lower, &path_lower) {
-                    return None;
-                }
-                Some((p.clone(), lower))
-            })
-            .collect();
+    /// Sort registry indices once per sort mode and data revision. Search
+    /// keystrokes then filter this order instead of sorting again.
+    fn ensure_order(&mut self) {
+        if self.order_mode == Some(self.sort) && self.order_rev == self.data_rev {
+            return;
+        }
         let now = now_secs();
+        let mut list: Vec<usize> = (0..self.registry.projects.len()).collect();
+        let regs = &self.registry.projects;
+        let stats = &self.stats;
+        let lower = &self.lower;
         match self.sort {
-            SortMode::Name => list.sort_by(|a, b| b.0.pinned.cmp(&a.0.pinned).then(a.1.cmp(&b.1))),
-            SortMode::Health => list.sort_by(|a, b| {
-                let ha = self.stats.get(&a.0.path).map(|s| s.health).unwrap_or(0);
-                let hb = self.stats.get(&b.0.path).map(|s| s.health).unwrap_or(0);
-                b.0.pinned
-                    .cmp(&a.0.pinned)
+            SortMode::Name => list.sort_by(|&ia, &ib| {
+                regs[ib]
+                    .pinned
+                    .cmp(&regs[ia].pinned)
+                    .then_with(|| lower[ia].0.cmp(&lower[ib].0))
+            }),
+            SortMode::Health => list.sort_by(|&ia, &ib| {
+                let ha = stats.get(&regs[ia].path).map(|s| s.health).unwrap_or(0);
+                let hb = stats.get(&regs[ib].path).map(|s| s.health).unwrap_or(0);
+                regs[ib]
+                    .pinned
+                    .cmp(&regs[ia].pinned)
                     .then(hb.cmp(&ha))
-                    .then(a.1.cmp(&b.1))
+                    .then_with(|| lower[ia].0.cmp(&lower[ib].0))
             }),
-            SortMode::Recent => list.sort_by(|a, b| {
-                let sa = frecent_score(&a.0, now);
-                let sb = frecent_score(&b.0, now);
-                b.0.pinned
-                    .cmp(&a.0.pinned)
-                    .then(sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal))
-                    .then(a.1.cmp(&b.1))
+            SortMode::Recent => list.sort_by(|&ia, &ib| {
+                let sa = frecent_score(&regs[ia], now);
+                let sb = frecent_score(&regs[ib], now);
+                regs[ib]
+                    .pinned
+                    .cmp(&regs[ia].pinned)
+                    .then_with(|| sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal))
+                    .then_with(|| lower[ia].0.cmp(&lower[ib].0))
             }),
-            SortMode::MostWorked => list.sort_by(|a, b| {
-                let sa = self
-                    .stats
-                    .get(&a.0.path)
-                    .map(|s| most_worked_score(s, a.0.visits, a.0.last_opened_unix, now))
+            SortMode::MostWorked => list.sort_by(|&ia, &ib| {
+                let sa = stats
+                    .get(&regs[ia].path)
+                    .map(|s| most_worked_score(s, regs[ia].visits, regs[ia].last_opened_unix, now))
                     .unwrap_or(0.0);
-                let sb = self
-                    .stats
-                    .get(&b.0.path)
-                    .map(|s| most_worked_score(s, b.0.visits, b.0.last_opened_unix, now))
+                let sb = stats
+                    .get(&regs[ib].path)
+                    .map(|s| most_worked_score(s, regs[ib].visits, regs[ib].last_opened_unix, now))
                     .unwrap_or(0.0);
-                b.0.pinned
-                    .cmp(&a.0.pinned)
-                    .then(sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal))
-                    .then(a.1.cmp(&b.1))
+                regs[ib]
+                    .pinned
+                    .cmp(&regs[ia].pinned)
+                    .then_with(|| sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal))
+                    .then_with(|| lower[ia].0.cmp(&lower[ib].0))
             }),
         }
-        list.into_iter().map(|(p, _)| p).collect()
+        self.order = list;
+        self.order_mode = Some(self.sort);
+        self.order_rev = self.data_rev;
     }
 
-    /// Quick jump results: fuzzy filter, then zoxide-like frecency order.
-    fn palette_results(&self) -> Vec<projects::Project> {
+    /// Visible project indices in the current sort order. No project clones.
+    fn visible_indices(&mut self) -> Vec<usize> {
+        self.ensure_order();
+        let q: Vec<char> = self.query.trim().to_lowercase().chars().collect();
+        let empty = empty_stats();
+        let mut out = Vec::new();
+        for &i in &self.order {
+            let p = &self.registry.projects[i];
+            let st = self.stats.get(&p.path).unwrap_or(empty);
+            if !matches_view(self.view, st) {
+                continue;
+            }
+            let (nl, pl) = &self.lower[i];
+            if !card_matches_search(&q, nl, pl) {
+                continue;
+            }
+            out.push(i);
+        }
+        out
+    }
+
+    fn ensure_frecency(&mut self) {
+        if self.frecency_rev == self.data_rev {
+            return;
+        }
         let now = now_secs();
-        let q: Vec<char> = self.palette_query.trim().to_lowercase().chars().collect();
-        let mut list: Vec<(projects::Project, String)> = self
-            .registry
-            .projects
-            .iter()
-            .filter_map(|p| {
-                if self.palette_tile && self.selected.as_deref() == Some(p.path.as_str()) {
-                    return None;
-                }
-                let name_lower = p.name.to_lowercase();
-                if !q.is_empty() {
-                    let path_lower = p.path.to_lowercase();
-                    if !fuzzy_match_chars(&q, &name_lower) && !fuzzy_match_chars(&q, &path_lower) {
-                        return None;
-                    }
-                }
-                Some((p.clone(), name_lower))
-            })
-            .collect();
-        list.sort_by(|a, b| {
-            b.0.pinned
-                .cmp(&a.0.pinned)
+        let mut list: Vec<usize> = (0..self.registry.projects.len()).collect();
+        let regs = &self.registry.projects;
+        let lower = &self.lower;
+        list.sort_by(|&ia, &ib| {
+            regs[ib]
+                .pinned
+                .cmp(&regs[ia].pinned)
                 .then_with(|| {
-                    let sa = frecent_score(&a.0, now);
-                    let sb = frecent_score(&b.0, now);
+                    let sa = frecent_score(&regs[ia], now);
+                    let sb = frecent_score(&regs[ib], now);
                     sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
                 })
-                .then(a.1.cmp(&b.1))
+                .then_with(|| lower[ia].0.cmp(&lower[ib].0))
         });
-        list.into_iter().map(|(p, _)| p).collect()
+        self.frecency_order = list;
+        self.frecency_rev = self.data_rev;
+    }
+
+    /// Quick jump results: fuzzy filter over the cached frecency order.
+    fn palette_indices(&mut self) -> Vec<usize> {
+        self.ensure_frecency();
+        let q: Vec<char> = self.palette_query.trim().to_lowercase().chars().collect();
+        let selected = self.selected.clone();
+        let mut out = Vec::new();
+        for &i in &self.frecency_order {
+            let p = &self.registry.projects[i];
+            if self.palette_tile && selected.as_deref() == Some(p.path.as_str()) {
+                continue;
+            }
+            if !q.is_empty() {
+                let (nl, pl) = &self.lower[i];
+                if !fuzzy_match_chars(&q, nl) && !fuzzy_match_chars(&q, pl) {
+                    continue;
+                }
+            }
+            out.push(i);
+        }
+        out
+    }
+
+    /// Measure the full folder size off the UI thread when a project opens.
+    fn spawn_detail_disk(&mut self, path: String, cx: &mut Context<Self>) {
+        let p = path.clone();
+        cx.spawn(async move |this, cx| {
+            let work = cx
+                .background_executor()
+                .spawn(async move { dir_size(Path::new(&p), 250_000) });
+            let (bytes, complete) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.selected.as_deref() == Some(path.as_str()) {
+                    this.detail_disk = Some((path.clone(), bytes, complete));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Close every overlay and clear the status line.
@@ -2199,9 +2523,9 @@ impl ProjMapApp {
     }
 
     fn palette_accept(&mut self, cx: &mut Context<Self>) {
-        let results = self.palette_results();
-        if let Some(p) = results.get(self.palette_idx) {
-            let path = p.path.clone();
+        let results = self.palette_indices();
+        if let Some(&pi) = results.get(self.palette_idx) {
+            let path = self.registry.projects[pi].path.clone();
             let tile = self.palette_tile;
             self.palette = false;
             self.palette_tile = false;
@@ -2244,20 +2568,26 @@ impl ProjMapApp {
         if target.is_some() {
             // Keep the keyboard highlight on the card you opened, so Esc
             // returns to the same card.
-            let visible = self.visible_projects();
-            if let Some(i) = target
-                .as_ref()
-                .and_then(|p| visible.iter().position(|q| &q.path == p))
-            {
+            let visible = self.visible_indices();
+            if let Some(i) = target.as_ref().and_then(|p| {
+                visible
+                    .iter()
+                    .position(|&i| &self.registry.projects[i].path == p)
+            }) {
                 self.card_idx = i;
             }
         }
         if let Some(p) = &target {
-            self.refresh_stats(p);
             self.registry.touch(p);
+            self.bump_data();
+            // Git detail is quick; the full folder walk runs in background
+            // so opening a huge repo never freezes the window.
             self.detail_git = Some((p.clone(), git_detail(Path::new(p))));
-            let (bytes, complete) = dir_size(Path::new(p), 250_000);
-            self.detail_disk = Some((p.clone(), bytes, complete));
+            self.detail_disk = None;
+            self.spawn_detail_disk(p.clone(), cx);
+            if self.buffdeck_open {
+                self.spawn_deck_fetch(cx);
+            }
         } else {
             self.detail_git = None;
             self.detail_disk = None;
@@ -2307,6 +2637,7 @@ impl ProjMapApp {
             Ok(p) => {
                 let root = self.registry.root.clone();
                 self.registry = Registry::load_from(root);
+                self.reindex();
                 self.refresh_stats(&p.path);
                 self.adding = false;
                 self.add_path.clear();
@@ -2360,6 +2691,7 @@ impl ProjMapApp {
             Ok(p) => {
                 let root = self.registry.root.clone();
                 self.registry = Registry::load_from(root);
+                self.reindex();
                 self.refresh_stats(&p.path);
                 self.registry.touch(&p.path);
                 self.selected = Some(p.path.clone());
@@ -2437,7 +2769,7 @@ impl ProjMapApp {
                     }
                 }
                 "down" => {
-                    let len = self.palette_results().len();
+                    let len = self.palette_indices().len();
                     if self.palette_idx + 1 < len {
                         self.palette_idx += 1;
                         cx.notify();
@@ -2588,15 +2920,15 @@ impl ProjMapApp {
         }
         match key {
             "enter" | "return" if self.selected.is_none() => {
-                let visible = self.visible_projects();
+                let visible = self.visible_indices();
                 if !visible.is_empty() {
                     let idx = self.card_idx.min(visible.len() - 1);
-                    let path = visible[idx].path.clone();
+                    let path = self.registry.projects[visible[idx]].path.clone();
                     self.set_selection(Some(path), cx);
                 }
             }
             "left" | "right" | "up" | "down" if self.selected.is_none() => {
-                let len = self.visible_projects().len();
+                let len = self.visible_indices().len();
                 if len > 0 {
                     let cur = self.card_idx.min(len - 1);
                     let next = match key {
@@ -2615,7 +2947,7 @@ impl ProjMapApp {
                 if self.selected.is_none()
                     && !(self.help || self.adding || self.creating || self.palette) =>
             {
-                let len = self.visible_projects().len();
+                let len = self.visible_indices().len();
                 if len > 0 {
                     let cur = self.card_idx.min(len - 1);
                     let next = if mods.shift {
@@ -2665,17 +2997,18 @@ impl ProjMapApp {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let root = self.registry.root.clone();
         self.registry = Registry::load_from(root);
+        self.reindex();
         self.desk_sizes.clear();
         self.rebuild_links();
-        if let Some(sel) = &self.selected {
-            if !self.registry.projects.iter().any(|p| &p.path == sel) {
+        if let Some(sel) = self.selected.clone() {
+            if !self.registry.projects.iter().any(|p| p.path == sel) {
                 self.selected = None;
                 self.detail_git = None;
                 self.detail_disk = None;
             } else {
-                self.detail_git = Some((sel.clone(), git_detail(Path::new(sel))));
-                let (bytes, complete) = dir_size(Path::new(sel), 250_000);
-                self.detail_disk = Some((sel.clone(), bytes, complete));
+                self.detail_git = Some((sel.clone(), git_detail(Path::new(&sel))));
+                self.detail_disk = None;
+                self.spawn_detail_disk(sel, cx);
             }
         }
         if let Some(tiled) = &self.tiled {
@@ -2711,21 +3044,32 @@ impl ProjMapApp {
         );
         let refresh_start = Instant::now();
         cx.spawn(async move |this, cx| {
-            let work = cx
-                .background_executor()
-                .spawn(async move { load_heavy(paths, load_projects, desk_dir) });
-            let loaded = work.await;
+            let work = cx.background_executor().spawn(async move {
+                load_stats_live(paths, HashMap::new(), HashMap::new(), 0, true, desk_dir)
+            });
+            let (stats, mtimes, live) = work.await;
             let _ = this.update(cx, |this, cx| {
                 let count = this.registry.projects.len();
                 let status = Some(format!(
                     "Map refreshed · {}",
                     plural(count as u64, "project")
                 ));
-                this.apply_loaded(loaded, Some(desk_dir_short), status, cx);
+                this.apply_stats_live(stats, mtimes, live, Some(desk_dir_short), status, cx);
                 perf_log(format!(
                     "refresh_ms={:.1}",
                     refresh_start.elapsed().as_secs_f64() * 1000.0
                 ));
+            });
+        })
+        .detach();
+        let prev_tokens = self.token_cache.clone();
+        cx.spawn(async move |this, cx| {
+            let work = cx
+                .background_executor()
+                .spawn(async move { load_tokens(load_projects, prev_tokens) });
+            let (tokens, cache, _ms) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.apply_tokens(tokens, cache, cx);
             });
         })
         .detach();
@@ -2905,7 +3249,8 @@ impl ProjMapApp {
             |id: &'static str, value: String, sub: String, label_text: &'static str, color: u32| {
                 stat_tile(id, tile_w, value, sub, label_text, color)
             };
-        let tokens = t.cloned().unwrap_or_default();
+        let empty_usage = TokenUsage::default();
+        let tokens = t.unwrap_or(&empty_usage);
         let tiles = div()
             .flex()
             .flex_row()
@@ -3009,7 +3354,7 @@ impl ProjMapApp {
                 if !s.is_repo {
                     "no git repo yet".into()
                 } else if git.dirty_files > 0 {
-                    "files with uncommitted changes".into()
+                    "files to commit".into()
                 } else {
                     "all changes saved".into()
                 },
@@ -3019,19 +3364,40 @@ impl ProjMapApp {
             .child(tile(
                 "st-live",
                 live.to_string(),
-                "Freebuff chats in this folder now".into(),
+                "live now in this folder".into(),
                 "LIVE CHATS",
                 PURPLE,
             ));
 
+        let visit_keys = [
+            "Visits",
+            "Last opened",
+            "First seen",
+            "Last seen",
+            "Time spent",
+        ];
+        let git_keys = ["Commits", "Active days", "Branch", "Uncommitted"];
         let mut visit_card = card()
-            .child(label_dot(ACCENT, "VISITS, CHATS AND TIME"))
+            .child(label_dot(ACCENT, "VISITS AND TIME"))
             .child(mono_line(
-                "Real local data only. Nothing here is estimated.".into(),
+                "Opens counted by ProjMap only. Nothing here is estimated.".into(),
                 DIM,
             ));
         for (k, v, c) in &rows {
-            visit_card = visit_card.child(detail_row(k, v.clone(), *c));
+            if visit_keys.contains(k) {
+                visit_card = visit_card.child(detail_row(k, v.clone(), *c));
+            }
+        }
+        let mut git_card = card()
+            .child(label_dot(GREEN, "GIT AND ACTIVITY"))
+            .child(mono_line(
+                "From local git commands in this folder.".into(),
+                DIM,
+            ));
+        for (k, v, c) in &rows {
+            if git_keys.contains(k) {
+                git_card = git_card.child(detail_row(k, v.clone(), *c));
+            }
         }
 
         let mut token_card =
@@ -3059,12 +3425,7 @@ impl ProjMapApp {
                     .child(detail_row("Output", human_tokens(t.output_tokens), TEXT))
                     .child(detail_row(
                         "Summary calls",
-                        format!(
-                            "{} in {} chat{} with a summary call",
-                            t.calls,
-                            t.calls,
-                            if t.calls == 1 { "" } else { "s" }
-                        ),
+                        format!("{} recorded in Freebuff CLI logs", plural(t.calls, "call")),
                         TEXT,
                     ))
                     .child(detail_row(
@@ -3146,6 +3507,7 @@ impl ProjMapApp {
             .w_full()
             .child(tiles.flex_none())
             .child(visit_card.flex_none())
+            .child(git_card.flex_none())
             .child(token_card.flex_none())
             .child(activity_card(s).flex_none())
             .child(sources.flex_none());
@@ -3191,6 +3553,8 @@ impl ProjMapApp {
     fn remove_from_map(&mut self, path: String, name: String, cx: &mut Context<Self>) {
         if self.registry.remove_project(&path) {
             self.stats.remove(&path);
+            self.stats_mtime.remove(&path);
+            self.reindex();
             self.selected = None;
             self.help = false;
             self.celebrate = None;
@@ -3208,6 +3572,9 @@ impl ProjMapApp {
         match self.registry.update_project_path(&old_path, &new_path) {
             Ok(p) => {
                 self.stats.remove(&old_path);
+                self.stats_mtime.remove(&old_path);
+                self.registry = Registry::load_from(self.registry.root.clone());
+                self.reindex();
                 self.tiled = None;
                 self.selected = Some(p.path.clone());
                 self.refresh_stats(&p.path);
@@ -3234,6 +3601,8 @@ impl ProjMapApp {
         }
         match self.registry.add_existing_named(&path, Some(&name)) {
             Ok(p) => {
+                self.registry = Registry::load_from(self.registry.root.clone());
+                self.reindex();
                 self.refresh_stats(&p.path);
                 self.set_status(
                     format!("Added {} to the map. Nothing moved or changed.", p.name),
@@ -3416,12 +3785,16 @@ impl Render for ProjMapApp {
             };
             row.child(col_item(a)).child(col_item(b))
         };
+        let visible = self.visible_indices();
+        let palette_results = if self.palette {
+            self.palette_indices()
+        } else {
+            Vec::new()
+        };
         let projects = &self.registry.projects;
         let root_short = short_path(&self.registry.root.to_string_lossy());
         let map_short = short_path(&self.registry.map_file.to_string_lossy());
         let desk_dir_short = self.desk_dir_short.clone();
-
-        let visible = self.visible_projects();
         let avg_health = if projects.is_empty() {
             0
         } else {
@@ -3797,7 +4170,7 @@ impl Render for ProjMapApp {
         }
 
         if self.palette {
-            let results = self.palette_results();
+            let results = palette_results;
             let input_display = if self.palette_query.is_empty() {
                 if self.palette_tile {
                     "pick a second project…".to_string()
@@ -3818,7 +4191,8 @@ impl Render for ProjMapApp {
                 ));
             }
             let max_rows = if vh < 620.0 { 4 } else { 7 };
-            for (idx, p) in results.iter().take(max_rows).enumerate() {
+            for (idx, &pi) in results.iter().take(max_rows).enumerate() {
+                let p = &self.registry.projects[pi];
                 let active = idx == self.palette_idx;
                 let sub = match self.stats.get(&p.path) {
                     Some(s) => format!(
@@ -3975,7 +4349,7 @@ impl Render for ProjMapApp {
                     div()
                         .text_xs()
                         .text_color(rgb(DIM))
-                        .child("Each project page has two tabs. Overview shows a short statistics summary and the full details. Statistics shows visits, opens, chats, messages, tokens, commits, active days, branch, uncommitted state, and first and last seen. Unknown numbers say Not known; nothing is estimated."),
+                        .child("Home sorts most worked on first; use the sort pills for Name, Health or Recent. Pinned apps show in a compact grid at the top of the All projects view. Each project page has two tabs. Overview shows a short statistics summary and the full details. Statistics shows visits, opens, chats, messages, tokens, commits, active days, branch, uncommitted state, and first and last seen. Unknown numbers say Not known; nothing is estimated."),
                 )
                 .child(
                     div()
@@ -4058,8 +4432,8 @@ impl Render for ProjMapApp {
             if let Some(p) = projects.iter().find(|p| p.path == sel) {
                 let path_str = p.path.clone();
                 let name_str = p.name.clone();
-                let empty_stats = Self::empty_stats();
-                let s = self.stats.get(&path_str).unwrap_or(&empty_stats);
+                let empty_st = empty_stats();
+                let s = self.stats.get(&path_str).unwrap_or(empty_st);
                 let moved_to = self.moved_links.get(&path_str).cloned();
                 let detail_git = self
                     .detail_git
@@ -4080,8 +4454,8 @@ impl Render for ProjMapApp {
                     .and_then(|t| projects.iter().find(|q| q.path == t))
                     .cloned();
                 if let Some(tp) = tiled_p {
-                    let empty_stats = Self::empty_stats();
-                    let ts = self.stats.get(&tp.path).unwrap_or(&empty_stats);
+                    let empty_st = empty_stats();
+                    let ts = self.stats.get(&tp.path).unwrap_or(empty_st);
                     let back = div().flex().flex_row().items_center().child(
                         div()
                             .id("back-btn-tile")
@@ -5468,12 +5842,27 @@ impl Render for ProjMapApp {
                 .w_full();
 
             if visible.is_empty() {
-                let empty_text = if projects.is_empty() {
-                    "No projects yet. Make the first one and watch the cards light up."
+                let (empty_title, empty_body) = if projects.is_empty() {
+                    (
+                        "No projects yet".to_string(),
+                        "Make your first project. ProjMap adds the folder, git repo, README, AGENTS and TODO in one step.".to_string(),
+                    )
                 } else if !self.query.trim().is_empty() {
-                    "No project matches that name. Press Esc or use Clear search."
+                    (
+                        "No matching projects".to_string(),
+                        format!(
+                            "Nothing matches \"{}\". Try fewer letters or clear the search.",
+                            self.query.trim()
+                        ),
+                    )
                 } else {
-                    self.view.empty_line()
+                    let title = match self.view {
+                        ViewKind::All => "No projects yet",
+                        ViewKind::NeedsHelp => "Nothing needs work",
+                        ViewKind::OnRoll => "No active projects",
+                        ViewKind::Resting => "No resting projects",
+                    };
+                    (title.to_string(), self.view.empty_line().to_string())
                 };
                 grid = grid.child(
                     div()
@@ -5484,6 +5873,7 @@ impl Render for ProjMapApp {
                         .gap_3()
                         .w_full()
                         .py_8()
+                        .px_4()
                         .rounded_lg()
                         .bg(rgb(CARD))
                         .border_1()
@@ -5500,7 +5890,20 @@ impl Render for ProjMapApp {
                                 .child(div().w(px(8.)).h(px(20.)).rounded_md().bg(rgb(PURPLE)))
                                 .child(div().w(px(8.)).h(px(10.)).rounded_md().bg(rgb(GREEN))),
                         )
-                        .child(div().text_sm().text_color(rgb(DIM)).child(empty_text))
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(TEXT))
+                                .child(empty_title),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(440.))
+                                .text_sm()
+                                .text_color(rgb(DIM))
+                                .child(empty_body),
+                        )
                         .when(projects.is_empty(), |this| {
                             this.child(action_primary("empty-new", "+ New Project").on_click(
                                 cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -5540,10 +5943,11 @@ impl Render for ProjMapApp {
             }
 
             let card_idx = self.card_idx.min(visible.len().saturating_sub(1));
-            let empty_stats = Self::empty_stats();
-            for (idx, p) in visible.iter().enumerate() {
+            let empty_st = empty_stats();
+            for (idx, &pi) in visible.iter().enumerate() {
+                let p = &projects[pi];
                 let highlighted = idx == card_idx;
-                let st = self.stats.get(&p.path).unwrap_or(&empty_stats);
+                let st = self.stats.get(&p.path).unwrap_or(empty_st);
                 let (headline, scolor, next_step) = project_status(p.missing, st);
                 let hc = rank_color(st.health);
                 let parts = health_parts(st.health);
@@ -5564,28 +5968,21 @@ impl Render for ProjMapApp {
                 });
                 let git_state = card_git_state(st);
                 let stale = !p.missing && is_stale(st, now);
-                let mut signal_line = format!(
-                    "{} visit{} · {} live chat{} · {} in 7d",
-                    p.visits,
-                    if p.visits == 1 { "" } else { "s" },
-                    live_here.len(),
-                    if live_here.len() == 1 { "" } else { "s" },
-                    plural(st.commits_7d, "commit")
-                );
-                let token_use = self.tokens.get(&p.path).cloned().unwrap_or_default();
-                if token_use.chats > 0 {
-                    signal_line.push_str(&format!(
-                        " · {} · {}",
-                        plural(token_use.chats, "CLI chat"),
-                        plural(token_use.messages, "message")
-                    ));
-                }
-                if token_use.has_tokens() {
-                    signal_line.push_str(&format!(
-                        " · {} tokens (summary calls)",
-                        human_tokens(token_use.total())
-                    ));
-                }
+                let token_use = self.tokens.get(&p.path);
+                let chats_known = token_use.is_some_and(|t| t.chats > 0);
+                let tokens_known = token_use.is_some_and(|t| t.has_tokens());
+                let chats_val = token_use
+                    .filter(|t| t.chats > 0)
+                    .map(|t| human_count(t.chats))
+                    .unwrap_or_else(|| "Not known".to_string());
+                let messages_val = token_use
+                    .filter(|t| t.chats > 0)
+                    .map(|t| human_count(t.messages))
+                    .unwrap_or_else(|| "Not known".to_string());
+                let tokens_val = token_use
+                    .filter(|t| t.has_tokens())
+                    .map(|t| human_tokens(t.total()))
+                    .unwrap_or_else(|| "Not known".to_string());
                 let show_rank = self.sort == SortMode::MostWorked;
                 let rank_color_now = if idx == 0 {
                     ACCENT
@@ -5636,8 +6033,11 @@ impl Render for ProjMapApp {
                                                     this.child(
                                                         div()
                                                             .px_1()
+                                                            .py(px(1.))
                                                             .rounded_md()
                                                             .bg(rgb(if idx == 0 {
+                                                                ACCENT
+                                                            } else if idx < 3 {
                                                                 SELECTED
                                                             } else {
                                                                 SIDEBAR
@@ -5645,7 +6045,11 @@ impl Render for ProjMapApp {
                                                             .font_family(MONO_FONT)
                                                             .text_xs()
                                                             .font_weight(FontWeight::BOLD)
-                                                            .text_color(rgb(rank_color_now))
+                                                            .text_color(rgb(if idx == 0 {
+                                                                BG
+                                                            } else {
+                                                                rank_color_now
+                                                            }))
                                                             .flex_none()
                                                             .child(format!("#{}", idx + 1)),
                                                     )
@@ -5757,10 +6161,43 @@ impl Render for ProjMapApp {
                         })
                         .child(
                             div()
-                                .font_family(MONO_FONT)
-                                .text_xs()
-                                .text_color(rgb(PURPLE))
-                                .child(signal_line),
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .w_full()
+                                .pt_2()
+                                .border_t_1()
+                                .border_color(rgb(BORDER))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap_2()
+                                        .w_full()
+                                        .child(stat_cell("VISITS", human_count(p.visits), TEXT))
+                                        .child(stat_cell(
+                                            "CLI CHATS",
+                                            chats_val,
+                                            if chats_known { GREEN } else { DIM },
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap_2()
+                                        .w_full()
+                                        .child(stat_cell(
+                                            "CLI MESSAGES",
+                                            messages_val,
+                                            if chats_known { GREEN } else { DIM },
+                                        ))
+                                        .child(stat_cell(
+                                            "TOKENS",
+                                            tokens_val,
+                                            if tokens_known { ACCENT } else { DIM },
+                                        )),
+                                ),
                         )
                         .child(mini_activity(st, 26.))
                         .child({
@@ -5800,6 +6237,9 @@ impl Render for ProjMapApp {
                                     .child(
                                         div()
                                             .id(("card-details", idx))
+                                            .focusable()
+                                            .tab_stop(true)
+                                            .focus_visible(focus_ring)
                                             .px_2()
                                             .py_1()
                                             .rounded_md()
@@ -5822,6 +6262,9 @@ impl Render for ProjMapApp {
                                     .child(
                                         div()
                                             .id(("card-pin", idx))
+                                            .focusable()
+                                            .tab_stop(true)
+                                            .focus_visible(focus_ring)
                                             .px_2()
                                             .py_1()
                                             .rounded_md()
@@ -5843,18 +6286,45 @@ impl Render for ProjMapApp {
                 );
             }
 
-            let pinned: Vec<&projects::Project> = projects.iter().filter(|p| p.pinned).collect();
+            let show_pins = self.query.trim().is_empty() && self.view == ViewKind::All;
+            let pinned: Vec<&projects::Project> = if show_pins {
+                projects.iter().filter(|p| p.pinned).collect()
+            } else {
+                Vec::new()
+            };
             let pinned_count = pinned.len();
             let mut pinned_section = div().flex().flex_col().flex_none().gap_2().w_full();
             if pinned_count > 0 {
-                let mut rows = div().flex().flex_col().gap_2().w_full();
-                let empty_stats = Self::empty_stats();
+                let pin_cols: usize = if content_w >= 1080.0 {
+                    3
+                } else if content_w >= 760.0 {
+                    2
+                } else {
+                    1
+                };
+                let pin_gap = 16.0;
+                let pin_w =
+                    ((content_w - pin_gap * (pin_cols as f32 - 1.0)) / pin_cols as f32).floor();
+                let mut rows = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_stretch()
+                    .gap(px(pin_gap))
+                    .w_full();
+                let empty_st = empty_stats();
                 for (idx, pp) in pinned.iter().enumerate() {
-                    let pst = self.stats.get(&pp.path).unwrap_or(&empty_stats);
+                    let pst = self.stats.get(&pp.path).unwrap_or(empty_st);
                     let hud = hud_sessions_for(&self.hud, &pp.path);
                     let deck_line = buffdeck_line_for(&self.deck_sessions, &pp.path);
-                    let token_use = self.tokens.get(&pp.path).cloned();
-                    rows = rows.child(pinned_card(idx, pp, pst, hud, deck_line, token_use, cx));
+                    let token_use = self.tokens.get(&pp.path);
+                    rows = rows.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(px(pin_w))
+                            .child(pinned_card(idx, pp, pst, hud, deck_line, token_use, cx)),
+                    );
                 }
                 pinned_section = pinned_section
                     .child(
@@ -5886,7 +6356,7 @@ impl Render for ProjMapApp {
                             ),
                     )
                     .child(rows);
-            } else if self.query.trim().is_empty() {
+            } else if show_pins {
                 pinned_section = pinned_section.child(
                     div()
                         .flex()
@@ -5973,8 +6443,26 @@ impl Render for ProjMapApp {
                         .flex()
                         .flex_col()
                         .flex_none()
-                        .gap_3()
+                        .gap_2()
                         .child(sort_row)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .flex_wrap()
+                                .gap_2()
+                                .w_full()
+                                .child(label_dot(ACCENT, self.sort.heading()))
+                                .when(content_w >= 560.0, |this| {
+                                    this.child(div().flex_1()).child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(DIM))
+                                            .child("Click a card or press Enter for details"),
+                                    )
+                                }),
+                        )
                         .child(grid),
                 );
 

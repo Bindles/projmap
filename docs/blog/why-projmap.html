@@ -46,9 +46,13 @@
     <li>a health ring and a plain status: <code>Active this week</code>, <code>Uncommitted changes</code>, <code>No git repo</code>, <code>Needs setup</code>, <code>Resting</code>;</li>
     <li>one next step in simple words;</li>
     <li>a tiny 14-day activity chart;</li>
-    <li>a few numbers: files, lines, commits, visits, CLI chats and messages, and
-      tokens from Freebuff CLI summary calls when the logs have them.</li>
+    <li>a compact 2x2 statistics strip: visits, CLI chats, CLI messages, and
+      tokens from Freebuff CLI summary calls when the logs have them;</li>
+    <li>files, lines and commits under the bars.</li>
   </ul>
+  <p>Pinned projects sit in a 1-3 column grid at the top of the home view, and the
+    card grid names its active sort (<code>MOST WORKED ON FIRST</code>). The top card has an
+    accent <code>#1</code> chip.</p>
   <p>Each project page has two tabs: <strong>Overview</strong> with a short statistics summary
     and the full details, and <strong>Statistics</strong> with visits and opens, chats and
     messages, tokens, commits, active days in the last 7 and 30 days, branch,
@@ -65,8 +69,12 @@
     README that actually says something. It is not a grade. It is a nudge.</p>
   <p>The scan is fast because it skips <code>.git</code>, <code>target</code>, <code>node_modules</code>, build
     folders and binaries, stops after 4000 files, and caches every project's
-    stats in memory. Stats refresh on select, create, fix or <code>Ctrl+R</code>. The draw
-    loop does not read files.</p>
+    stats in memory. On start, cards paint from the small local cache; folder
+    stats and live sessions load first, then token logs, all off the UI thread.
+    Folder scans reuse cached stats for 30 seconds when the folder mtime is
+    unchanged, and token logs are cached by a fingerprint of chat folder, mtime
+    and size, so unchanged logs are not read again. <code>Ctrl+R</code> forces a full scan.
+    The draw loop does not read files and does not re-sort on each keystroke.</p>
 
   <h2>Quick jump that learns</h2>
   <p>Press <code>Ctrl+K</code> or <code>Ctrl+P</code>. Type a few letters. ProjMap filters with a fuzzy

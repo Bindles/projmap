@@ -90,4 +90,11 @@ Desktop rows still give real local data: visits and opens from the ProjMap
 map file, git commits and active days, disk size, branch and uncommitted
 state. Time spent is not tracked. See the main README for the full list.
 
+Token logs load after folder stats and live sessions, so cards update sooner.
+ProjMap caches token logs by a fingerprint of chat folder, log mtime and size,
+so unchanged logs are not read again, and the desktop list is read only from
+the local index file. BuffDeck rows appear only when BuffDeck is running, and
+only on a project page or a pinned card, because `buffdeck --fleet-json` takes
+about 450 ms.
+
 See also: [Why ProjMap](why-projmap.html).
