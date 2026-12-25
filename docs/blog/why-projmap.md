@@ -19,7 +19,14 @@ The home screen shows each project as a card. A card has:
   `No git repo`, `Needs setup`, `Resting`;
 - one next step in simple words;
 - a tiny 14-day activity chart;
-- a few numbers: files, lines, commits.
+- a few numbers: files, lines, commits, visits, CLI chats and messages, and
+  tokens from Freebuff CLI summary calls when the logs have them.
+
+Each project page has two tabs: **Overview** with a short statistics summary
+and the full details, and **Statistics** with visits and opens, chats and
+messages, tokens, commits, active days in the last 7 and 30 days, branch,
+uncommitted state, and first and last seen. Values ProjMap cannot know, like
+time spent, say `Not known`; nothing is estimated.
 
 The sidebar has four human views instead of a folder tree: **All projects**,
 **Needs work**, **Active**, and **Resting**. Each view has a count. You
@@ -75,7 +82,7 @@ and it never touches the desktop app's own data outside the folder.
 
 ## Built small
 
-ProjMap is Rust and GPUI, one binary, dark and calm, accent `#5cc8c8`. It runs
+ProjMap is Rust and GPUI, one binary, dark and calm, accent `#63c9c5`. It runs
 on Wayland and X11. There is no web service, no sync, no account. It is a
 personal tool for a calm projects folder, published so you can read it, fork
 it and change the rules.

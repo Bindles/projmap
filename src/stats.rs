@@ -751,34 +751,28 @@ pub fn project_stats(path: &Path) -> ProjectStats {
     }
 }
 
-/// Run `project_stats` for many paths in parallel (one worker per core).
-pub fn project_stats_many(paths: &[String]) -> HashMap<String, ProjectStats> {
-    let n = paths.len();
-    let mut out = HashMap::with_capacity(n);
-    if n == 0 {
-        return out;
-    }
-    if n == 1 {
-        out.insert(paths[0].clone(), project_stats(Path::new(&paths[0])));
-        return out;
+/// Run `f` over `items` on one worker per core, keeping input order.
+pub fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if items.is_empty() {
+        return Vec::new();
     }
     let workers = std::thread::available_parallelism()
         .map(|p| p.get())
         .unwrap_or(4)
-        .min(n);
+        .min(items.len());
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut slots: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
                 scope.spawn(|| {
-                    let mut local: Vec<(String, ProjectStats)> = Vec::new();
+                    let mut local: Vec<(usize, R)> = Vec::new();
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if i >= n {
+                        if i >= items.len() {
                             break;
                         }
-                        let p = &paths[i];
-                        local.push((p.clone(), project_stats(Path::new(p))));
+                        local.push((i, f(&items[i])));
                     }
                     local
                 })
@@ -786,54 +780,31 @@ pub fn project_stats_many(paths: &[String]) -> HashMap<String, ProjectStats> {
             .collect();
         for h in handles {
             if let Ok(local) = h.join() {
-                for (k, v) in local {
-                    out.insert(k, v);
+                for (i, v) in local {
+                    slots[i] = Some(v);
                 }
             }
         }
     });
-    out
+    slots.into_iter().flatten().collect()
+}
+
+/// Run `project_stats` for many paths in parallel (one worker per core).
+pub fn project_stats_many(paths: &[String]) -> HashMap<String, ProjectStats> {
+    parallel_map(paths, |p| project_stats(Path::new(p)))
+        .into_iter()
+        .zip(paths.iter().cloned())
+        .map(|(v, k)| (k, v))
+        .collect()
 }
 
 /// Measure many folders in parallel (used by "Show sizes").
 pub fn measure_dirs_many(paths: &[String], max_entries: usize) -> HashMap<String, u64> {
-    let n = paths.len();
-    let mut out = HashMap::with_capacity(n);
-    if n == 0 {
-        return out;
-    }
-    let workers = std::thread::available_parallelism()
-        .map(|p| p.get())
-        .unwrap_or(4)
-        .min(n);
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut local: Vec<(String, u64)> = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if i >= n {
-                            break;
-                        }
-                        let p = &paths[i];
-                        let (bytes, _) = dir_size(Path::new(p), max_entries);
-                        local.push((p.clone(), bytes));
-                    }
-                    local
-                })
-            })
-            .collect();
-        for h in handles {
-            if let Ok(local) = h.join() {
-                for (k, v) in local {
-                    out.insert(k, v);
-                }
-            }
-        }
-    });
-    out
+    parallel_map(paths, |p| dir_size(Path::new(p), max_entries).0)
+        .into_iter()
+        .zip(paths.iter().cloned())
+        .map(|(v, k)| (k, v))
+        .collect()
 }
 
 pub fn human_bytes(bytes: u64) -> String {
@@ -899,6 +870,26 @@ pub fn human_tokens(n: u64) -> String {
     raw.replace(".0k", "k").replace(".0M", "M")
 }
 
+/// Calendar date for a unix time, like 2026-12-25 (UTC). "unknown" for 0.
+pub fn date_text(ts: u64) -> String {
+    if ts == 0 {
+        return "unknown".into();
+    }
+    let days = (ts / DAY) as i64;
+    // Howard Hinnant's civil_from_days algorithm.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 pub fn fun_line(name: &str, stats: &ProjectStats) -> String {
     if !stats.is_repo {
         return "No git repo yet. Press Fix structure to start one.".into();
@@ -928,6 +919,13 @@ pub fn fun_line(name: &str, stats: &ProjectStats) -> String {
 mod tests {
     use super::*;
     use crate::projects::Registry;
+
+    #[test]
+    fn date_text_prints_calendar_dates() {
+        assert_eq!(date_text(0), "unknown");
+        assert_eq!(date_text(86_400), "1970-01-02");
+        assert_eq!(date_text(1_798_156_800), "2026-12-25");
+    }
 
     fn temp_root(tag: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!(

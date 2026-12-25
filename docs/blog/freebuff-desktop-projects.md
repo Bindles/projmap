@@ -78,4 +78,16 @@ and path, and it also scans `local-projects/` so a broken index never hides
 a folder. ProjMap never moves these folders and never adds them to your map
 unless you use **Add existing folder** yourself.
 
+## What about stats and tokens?
+
+Freebuff Desktop `state.json`, `local-projects/` and the chat database files on
+this PC store no token totals or chat logs. So ProjMap shows token and
+chat-log counts only from Freebuff CLI logs (the manicode projects folder),
+matched by folder name or project id, and says **Not known** when no logs
+match. Token counts cover "Conversation summary completed" events only, not
+all chat use; chat and message counts come from CLI chat logs. Freebuff
+Desktop rows still give real local data: visits and opens from the ProjMap
+map file, git commits and active days, disk size, branch and uncommitted
+state. Time spent is not tracked. See the main README for the full list.
+
 See also: [Why ProjMap](why-projmap.html).

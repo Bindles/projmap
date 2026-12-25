@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Why ProjMap: projects are not a file tree</title>
   <meta name="description" content="One folder = one project = one git repo. Cards with plain words, a local map file, and a quick jump that learns what you open.">
-  <meta name="theme-color" content="#11131a">
+  <meta name="theme-color" content="#101219">
   <link rel="icon" href="../favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../style.css">
 </head>
@@ -46,8 +46,14 @@
     <li>a health ring and a plain status: <code>Active this week</code>, <code>Uncommitted changes</code>, <code>No git repo</code>, <code>Needs setup</code>, <code>Resting</code>;</li>
     <li>one next step in simple words;</li>
     <li>a tiny 14-day activity chart;</li>
-    <li>a few numbers: files, lines, commits.</li>
+    <li>a few numbers: files, lines, commits, visits, CLI chats and messages, and
+      tokens from Freebuff CLI summary calls when the logs have them.</li>
   </ul>
+  <p>Each project page has two tabs: <strong>Overview</strong> with a short statistics summary
+    and the full details, and <strong>Statistics</strong> with visits and opens, chats and
+    messages, tokens, commits, active days in the last 7 and 30 days, branch,
+    uncommitted state, and first and last seen. Values ProjMap cannot know, like
+    time spent, say <code>Not known</code>; nothing is estimated.</p>
   <p>The sidebar has four human views instead of a folder tree: <strong>All projects</strong>,
     <strong>Needs work</strong>, <strong>Active</strong>, and <strong>Resting</strong>. Each view has a count. You
     open the app and you see what needs you first.</p>
@@ -90,7 +96,7 @@
     and it never touches the desktop app's own data outside the folder.</p>
 
   <h2>Built small</h2>
-  <p>ProjMap is Rust and GPUI, one binary, dark and calm, accent <code>#5cc8c8</code>. It runs
+  <p>ProjMap is Rust and GPUI, one binary, dark and calm, accent <code>#63c9c5</code>. It runs
     on Wayland and X11. There is no web service, no sync, no account. It is a
     personal tool for a calm projects folder, published so you can read it, fork
     it and change the rules.</p>

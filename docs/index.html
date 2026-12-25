@@ -9,7 +9,7 @@
   <meta property="og:description" content="A light Rust + GPUI desktop app for your projects. Cards with plain words, a local map file, and no account.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://bindles.github.io/projmap/">
-  <meta name="theme-color" content="#11131a">
+  <meta name="theme-color" content="#101219">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
 </head>
@@ -54,8 +54,8 @@
     <div class="wrap">
       <p class="eyebrow">A look inside</p>
       <h2>Cards with plain words</h2>
-      <p class="sub">Health ring, status, next step, 14-day activity and a few key numbers.
-        No folder tree in the sidebar, only four human views with counts.</p>
+      <p class="sub">Health ring, status, next step, 14-day activity and a short statistics
+        summary on every card. No folder tree in the sidebar, only four human views with counts.</p>
       <div class="mock" aria-label="ProjMap window mockup">
         <div class="mock-side">
           <div class="mock-logo"><span class="bars"><span class="b1"></span><span class="b2"></span><span class="b3"></span></span> PROJMAP</div>
@@ -143,7 +143,7 @@
         </figure>
         <figure>
           <img src="screenshots/project.png" alt="ProjMap project page with health ring, stat tiles, language donut and activity chart" loading="lazy">
-          <figcaption>Project page · actions stay on top, stats scroll below</figcaption>
+          <figcaption>Project page · Overview and Statistics tabs, actions stay on top</figcaption>
         </figure>
         <figure>
           <img src="screenshots/quick-jump.png" alt="ProjMap Quick jump palette" loading="lazy">
@@ -178,6 +178,14 @@
         <div class="feature">
           <h3><span class="dot" style="background:var(--purple)"></span>Language donut</h3>
           <p>Lines by language, 14-day activity bars, recent commits and largest files. Stats skip build folders and binaries and stay cached.</p>
+        </div>
+        <div class="feature">
+          <h3><span class="dot" style="background:var(--accent)"></span>Per-project statistics</h3>
+          <p>Every project page has an Overview with a short statistics summary and a full <strong>Statistics</strong> tab: visits and opens, Freebuff CLI chats and messages, tokens from summary calls, commits, commits and active days in the last 7 and 30 days, branch, uncommitted state, and first and last seen. Time spent is not tracked. Missing numbers read <strong>Not known</strong>; nothing is estimated.</p>
+        </div>
+        <div class="feature">
+          <h3><span class="dot" style="background:var(--green)"></span>Keyboard focus and smooth wheel</h3>
+          <p>Mouse buttons and tabs show a focus ring when reached with <code>Tab</code> on a project page or dialog. The main column and sidebar scroll with the wheel; <code>PROJMAP_PERF=1</code> logs wheel-to-render timing.</p>
         </div>
         <div class="feature">
           <h3><span class="dot" style="background:var(--yellow)"></span>Add existing folder</h3>
@@ -237,6 +245,7 @@
         <table>
           <tr><th>Key</th><th>Action</th></tr>
           <tr><td><code>Ctrl+R</code></td><td>Refresh from disk</td></tr>
+          <tr><td><code>Tab</code> / <code>Shift+Tab</code></td><td>Cards on home; buttons on a project page or dialog</td></tr>
           <tr><td><code>Enter</code></td><td>Create / add / open</td></tr>
           <tr><td><code>Esc</code></td><td>Cancel, clear, go back</td></tr>
           <tr><td><code>?</code></td><td>Show keyboard shortcuts</td></tr>

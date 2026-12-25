@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Where Freebuff Desktop keeps your projects</title>
   <meta name="description" content="The real local folders live under ~/.config/freebuff-desktop/local-projects/<uuid>/. Here is the map of that folder and how to find your code.">
-  <meta name="theme-color" content="#11131a">
+  <meta name="theme-color" content="#101219">
   <link rel="icon" href="../favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../style.css">
 </head>
@@ -89,6 +89,17 @@
     uses only the name, location and path, and it also scans <code>local-projects/</code>
     so a broken index never hides a folder. ProjMap never moves these folders and
     never adds them to your map unless you use <strong>Add existing folder</strong> yourself.</p>
+
+  <h2>What about stats and tokens?</h2>
+  <p>Freebuff Desktop <code>state.json</code>, <code>local-projects/</code> and the chat
+    database files on this PC store no token totals or chat logs. So ProjMap shows token
+    and chat-log counts only from Freebuff CLI logs (the manicode projects folder),
+    matched by folder name or project id, and says <strong>Not known</strong> when no logs
+    match. Token counts cover "Conversation summary completed" events only, not all chat
+    use; chat and message counts come from CLI chat logs. Freebuff Desktop rows still give
+    real local data: visits and opens from the ProjMap map file, git commits and active
+    days, disk size, branch and uncommitted state. Time spent is not tracked. See the main
+    README for the full list.</p>
 
   <p>See also: <a href="why-projmap.html">Why ProjMap</a>.</p>
 </main>

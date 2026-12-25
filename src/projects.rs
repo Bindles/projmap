@@ -2072,12 +2072,23 @@ pub fn fbx_line_for(
 /// for summary calls, not for the whole chat.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenUsage {
+    #[serde(default)]
     pub input_tokens: u64,
+    #[serde(default)]
     pub cached_input_tokens: u64,
+    #[serde(default)]
     pub output_tokens: u64,
+    /// "Conversation summary completed" calls with real token counts.
+    #[serde(default)]
     pub calls: u64,
+    /// Freebuff CLI chats with a log file (with or without summary calls).
+    #[serde(default)]
     pub chats: u64,
+    /// User messages sent in Freebuff CLI chats (send-message events).
+    #[serde(default)]
+    pub messages: u64,
     /// Newest log file time for this project (unix seconds, 0 when unknown).
+    #[serde(default)]
     pub last_ts: u64,
 }
 
@@ -2086,8 +2097,14 @@ impl TokenUsage {
         self.input_tokens + self.output_tokens
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.calls == 0
+    /// True when the logs have at least one summary call with token counts.
+    pub fn has_tokens(&self) -> bool {
+        self.calls > 0
+    }
+
+    /// True when the logs have any chats, messages or token counts.
+    pub fn has_activity(&self) -> bool {
+        self.calls > 0 || self.chats > 0 || self.messages > 0
     }
 
     pub fn merge(&mut self, other: &TokenUsage) {
@@ -2096,6 +2113,7 @@ impl TokenUsage {
         self.output_tokens += other.output_tokens;
         self.calls += other.calls;
         self.chats += other.chats;
+        self.messages += other.messages;
         self.last_ts = self.last_ts.max(other.last_ts);
     }
 }
@@ -2122,8 +2140,7 @@ pub fn manicode_dir() -> PathBuf {
 pub fn token_usage_in_dir(dir: &Path) -> TokenUsage {
     use std::io::BufRead;
     let mut out = TokenUsage::default();
-    let chats_dir = dir.join("chats");
-    let Ok(chats) = fs::read_dir(&chats_dir) else {
+    let Ok(chats) = fs::read_dir(dir.join("chats")) else {
         return out;
     };
     for chat in chats.flatten() {
@@ -2131,10 +2148,17 @@ pub fn token_usage_in_dir(dir: &Path) -> TokenUsage {
         let Ok(file) = fs::File::open(&log) else {
             continue;
         };
+        out.chats += 1;
+        if let Ok(meta) = fs::metadata(&log) {
+            if let Ok(modified) = meta.modified() {
+                if let Ok(secs) = modified.duration_since(UNIX_EPOCH) {
+                    out.last_ts = out.last_ts.max(secs.as_secs());
+                }
+            }
+        }
         // Stream the log line by line: no full-file copy in memory.
         let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
         let mut buf: Vec<u8> = Vec::new();
-        let calls_before = out.calls;
         loop {
             buf.clear();
             match reader.read_until(b'\n', &mut buf) {
@@ -2144,7 +2168,13 @@ pub fn token_usage_in_dir(dir: &Path) -> TokenUsage {
             let Ok(line) = std::str::from_utf8(&buf) else {
                 continue;
             };
-            if !line.contains("\"input_tokens\"") {
+            if line.contains("[send-message]")
+                && line.contains("Sending message with sdk run config")
+            {
+                out.messages += 1;
+                continue;
+            }
+            if !line.contains("Conversation summary") || !line.contains("\"input_tokens\"") {
                 continue;
             }
             let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -2170,16 +2200,6 @@ pub fn token_usage_in_dir(dir: &Path) -> TokenUsage {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
             out.calls += 1;
-        }
-        if out.calls > calls_before {
-            out.chats += 1;
-            if let Ok(meta) = fs::metadata(&log) {
-                if let Ok(modified) = meta.modified() {
-                    if let Ok(secs) = modified.duration_since(UNIX_EPOCH) {
-                        out.last_ts = out.last_ts.max(secs.as_secs());
-                    }
-                }
-            }
         }
     }
     out
@@ -2214,39 +2234,10 @@ pub fn token_usage_many(projects: &[Project], manicode: &Path) -> HashMap<String
             }
         }
     }
-    let mut per_key: HashMap<String, TokenUsage> = HashMap::with_capacity(needed.len());
-    let workers = std::thread::available_parallelism()
-        .map(|p| p.get())
-        .unwrap_or(4)
-        .min(needed.len().max(1));
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let computed: Vec<Vec<(String, TokenUsage)>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                let dirs = &dirs;
-                let needed = &needed;
-                let next = &next;
-                scope.spawn(move || {
-                    let mut local: Vec<(String, TokenUsage)> = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if i >= needed.len() {
-                            break;
-                        }
-                        let key = &needed[i];
-                        local.push((key.clone(), token_usage_in_dir(&dirs[key])));
-                    }
-                    local
-                })
-            })
+    let per_key: HashMap<String, TokenUsage> =
+        crate::stats::parallel_map(&needed, |key| (key.clone(), token_usage_in_dir(&dirs[key])))
+            .into_iter()
             .collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
-    });
-    for chunk in computed {
-        for (k, v) in chunk {
-            per_key.insert(k, v);
-        }
-    }
     for p in projects {
         let base = Path::new(&p.path)
             .file_name()
@@ -2263,7 +2254,7 @@ pub fn token_usage_many(projects: &[Project], manicode: &Path) -> HashMap<String
                 usage.merge(u);
             }
         }
-        if !usage.is_empty() {
+        if usage.has_activity() {
             out.insert(p.path.clone(), usage);
         }
     }
@@ -2293,19 +2284,30 @@ mod token_tests {
         let log = chat.join("log.jsonl");
         let lines = [
             "{\"msg\":\"Start step\",\"data\":{\"contextTokenCount\":100}}",
+            "{\"msg\":\"[send-message] Sending message with sdk run config\",\"data\":{}}",
             "{\"msg\":\"Conversation summary completed\",\"data\":{\"input_tokens\":1000,\"cached_input_tokens\":900,\"output_tokens\":50}}",
             "{\"msg\":\"Conversation summary completed\",\"data\":{\"input_tokens\":500,\"cached_input_tokens\":400,\"output_tokens\":25}}",
             "not json with \"input_tokens\"",
         ];
         fs::write(&log, lines.join("\n")).unwrap();
+        // A chat with a log but no summary calls still counts as a chat.
+        let quiet = root
+            .join("manicode")
+            .join("projmap")
+            .join("chats")
+            .join("c2");
+        fs::create_dir_all(&quiet).unwrap();
+        fs::write(quiet.join("log.jsonl"), "{\"msg\":\"opened\"}\n").unwrap();
         let dir = root.join("manicode").join("projmap");
         let usage = token_usage_in_dir(&dir);
         assert_eq!(usage.calls, 2);
-        assert_eq!(usage.chats, 1);
+        assert_eq!(usage.chats, 2);
+        assert_eq!(usage.messages, 1);
         assert_eq!(usage.input_tokens, 1500);
         assert_eq!(usage.cached_input_tokens, 1300);
         assert_eq!(usage.output_tokens, 75);
         assert_eq!(usage.total(), 1575);
+        assert!(usage.has_tokens());
         assert!(usage.last_ts > 0);
         let projects = vec![Project {
             name: "projmap".into(),

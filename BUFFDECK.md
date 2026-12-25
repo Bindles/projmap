@@ -189,14 +189,23 @@ should fit that role: light, local, read-only toward other tools.
 
 ## Still needed from the BuffDeck agent
 
-1. Add `buffdeck-msg open-folder <folder>` (loopback `POST /ctl/open-folder`)
-   and list it in `buffdeck-msg help`. It should pick the next free account
-   tab and start it in that folder. Checked Dec 17: `buffdeck-msg help`
-   still has no `open-folder`.
+1. Done: `buffdeck-msg open-folder <folder>` is in the helper (Dec 21).
+   ProjMap shows **Chat in BuffDeck** when BuffDeck is running (`ctl.env`)
+   and `buffdeck-msg help` lists `open-folder`; if the handoff fails it falls
+   back to `foot -D <folder> -e freebuff`. See README.
 2. `buffdeck` is on PATH now (verified Dec 17), so the session line works.
    Extra: `--status-json` with live tab folders.
 3. Accept `~/Work/desktop` as the default desktop folder, or set
    `BUFFDECK_DESKTOP_HOME=$HOME/Work/desktop` in the shared environment.
+
+## Stats stay separate
+
+ProjMap's per-project statistics (visits, Freebuff CLI chats and messages,
+summary-call tokens, commits and active days) come only from local files:
+the map file, git, and Freebuff CLI chat logs. They are read-only and never
+copy BuffDeck stats, accounts, tokens or messages. Freebuff Desktop stores
+no token totals here, so those numbers say "Not known". See README for the
+full list of sources and unknowns.
 
 ## Open questions
 

@@ -25,9 +25,9 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   "Resting"), the next step, a branch line (branch with ahead/behind and
   uncommitted changes), the last commit age (with a stale warning when the
   repo has no commits in the last 30 days), a small 14-day activity chart,
-  and key numbers. Each card also shows the real signal we have for it:
-  visits, live Freebuff chats, commits in the last 7 days and token totals
-  when the Freebuff CLI logs have them.
+  and key numbers. Each card also shows the real short statistics for it:
+  visits, live Freebuff chats, commits in the last 7 days, Freebuff CLI chats
+  and messages, and token totals when the Freebuff CLI logs have them.
 - **Most worked on and recent work**: the home cards use **Most worked on**
   first by default (weighted recent commits, active days and visits), with a
   `#1`, `#2`, `#3` rank mark on the cards. The other sort pills are Name,
@@ -37,19 +37,47 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   or `PROJMAP_MANICODE_DIR`) store real `input_tokens`, `cached_input_tokens`
   and `output_tokens` on each "Conversation summary completed" event. ProjMap
   reads those read-only, matches folders to projects by folder name or
-  project id, and shows the total on the home header, cards, pinned cards
-  and the detail row (for example `243.5k`). It labels them plainly as
-  summary calls only, not all chat use, because Freebuff Desktop stores no
-  token totals. When no counts exist, it says so. It never invents numbers.
-- **Detail view**: press `Enter` on the highlighted card, click a card, or
-  click **Details** to open the full picture for a project in plain words:
-  full path, remote and GitHub link, branch, ahead/behind, uncommitted
-  changes, last commit and date, recent commits, setup files present or
-  missing, TODO progress, recent 7/30-day work, health score details, file,
-  line and language counts, full folder size, Freebuff Desktop status when
-  the project is a Freebuff Desktop local project, and the token-use note
-  with the real signal (visits, live chats, recent activity). **← Back to cards** or `Esc` returns to
-  the cards. Use the arrow keys to move the highlight between cards.
+  project id, and shows the total on the home header, cards, pinned cards,
+  the short summary and the Statistics tab (for example `243.5k`). It labels
+  them plainly as summary calls only, not all chat use, because Freebuff
+  Desktop stores no token totals. When no counts exist, it says **Not known**
+  and never invents a number.
+- **Chats and messages**: the same Freebuff CLI log folders give two more
+  real counts: chats (each chat folder with a `log.jsonl`, even without
+  summary calls) and messages sent (log events `[send-message] Sending
+  message with sdk run config`). These are CLI chat counts only; Freebuff
+  Desktop keeps no such logs here. With no matching CLI logs the count reads
+  **Not known — no Freebuff CLI chat logs matched this folder**.
+- **Statistics per project**: every project page has two tabs, **Overview**
+  and **Statistics** (click them or use `Tab`). Overview shows a short
+  **STATISTICS · SHORT SUMMARY** card: visits, chats and messages, tokens,
+  commits, active days, branch, uncommitted state and time spent. **Full
+  statistics →** or the Statistics tab opens the full view: stat tiles,
+  every visits/chats/time row, token detail (total, input, cached, output,
+  summary calls, newest log time), the 14-day activity chart, and a
+  **Where these numbers come from** card. Unknown values say **Not known**
+  with the reason; nothing is estimated.
+- **What the statistics mean**:
+  - Visits, last opened, first seen: from the local map file. Visits count
+    opens from ProjMap only (not terminal or other app launches). First seen
+    is when the project was added to the map.
+  - Last seen: the newest of last open, last commit and newest CLI chat log.
+  - Commits, commits in 7/30 days, active days in 7/30 days, branch,
+    ahead/behind and uncommitted files: local git commands; recent windows
+    read the last 400 commits and the total commit count is full.
+  - Tokens, chats, messages: local Freebuff CLI logs, summary calls only for
+    tokens. Freebuff Desktop stores no token totals or chat logs here.
+  - Time spent: **Not known** — ProjMap does not track time in apps.
+- **Project page (Overview tab)**: press `Enter` on the highlighted card,
+  click a card, or click **Details** to open the full picture for a project:
+  short statistics summary, then full path, remote and GitHub link, branch,
+  ahead/behind, uncommitted changes, last commit and date, recent commits,
+  setup files present or missing, TODO progress, recent 7/30-day work, health
+  score details, file, line and language counts, full folder size, Freebuff
+  Desktop status when the project is a local Freebuff Desktop project, and
+  the token-use note with the real signal (visits, live chats, recent
+  activity). **← Back to cards** or `Esc` returns to the cards. Use the arrow
+  keys to move the highlight between cards.
 - **Pin up to 4 apps**: click `☆ Pin` on any card (or in a project page or
   tile pane) to pin it and `★ Unpin` to remove it. Pinned apps appear at the
   top of the home view with detailed per-project info: 
@@ -148,6 +176,12 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   on disk: marker folders (`.git`, `Cargo.toml`, `package.json`,
   `README.md`, ...), plain folders with files, nested project folders inside
   grouping folders, and empty folders.
+- **Shared code**: repeated status rows, health ring parts, card notes,
+  overlay resets, parallel worker pools, number wording and token lines now
+  live in one helper each (`project_status`, `status_line`, `health_parts`,
+  `mono_line`, `plural`, `token_summary`, `chat_summary`, `reset_overlays`,
+  `apply_loaded`, `parallel_map`). Layout, card builders and the project page
+  use the same helpers, so a fix lands in one place.
 - **Fast stats and fast start**: stats skip `.git`, `target`, `node_modules`,
   build folders and binaries, and stop after 4000 files. On start, the first
   cards paint from a small local cache (`~/.cache/projmap/app-cache.json`,
@@ -162,7 +196,12 @@ ProjMap is a personal tool, built for Omarchy / Arch Linux on Wayland and X11.
   home card grid picks 1 to 4 columns from the real window width, and detail
   pages stack their columns, tiles and action rows on narrow windows. Home
   and each project page keep their own scroll position, the sidebar scrolls
-  on short windows, and modals are never wider than the window.
+  on short windows, and modals are never wider than the window. Wheel
+  scrolling works over the main column and sidebar; with `PROJMAP_PERF=1`
+  the app logs `scroll_to_render_ms` for each wheel step. Controls are
+  keyboard focusable: on a project page or dialog `Tab` / `Shift+Tab` moves
+  focus through the buttons with a visible accent ring (`focus_visible`), and
+  on the home view `Tab` / `Shift+Tab` moves the card highlight as before.
 - **Small release binary**: the release profile uses thin LTO, one codegen
   unit and `panic = "abort"` (about 21 MB instead of 30 MB).
 
@@ -191,7 +230,8 @@ the full list and developer notes, and the blog post
 | --- | --- |
 | `/` | Search cards |
 | `←` `→` `↑` `↓` | Move the card highlight |
-| `Tab` / `Shift+Tab` | Next / previous card |
+| `Tab` / `Shift+Tab` | Next / previous card on home; move between buttons on a project page or dialog |
+| `Overview` / `Statistics` | Project page tabs (click, or reach them with `Tab`) |
 | `Enter` | Open details for the highlighted card |
 | `Esc` | Back to cards, close, or clear search |
 | `Ctrl+K` or `Ctrl+P` | Quick jump palette |
@@ -258,12 +298,18 @@ Run in the background (for a quick manual check or from a script):
 
 The desktop launcher lives at `~/.local/share/applications/projmap.desktop`.
 
-## Test
+## Test and checks
 
     cargo test --release
+    cargo clippy --release --all-targets
+    cargo fmt --check
 
 Tests use temp folders only. They never read or change your real home
-config or the Freebuff Desktop folders.
+config or the Freebuff Desktop folders. Set `PROJMAP_PERF=1` to print
+`perf:` lines for start, first render, background load, key and wheel
+scroll timing. Use `PROJMAP_ROOT`, `PROJMAP_CACHE_DIR` and
+`PROJMAP_MANICODE_DIR` with a temp fixture to try the UI without touching
+real data.
 
 ## Project layout
 
@@ -284,9 +330,13 @@ MIT. See [LICENSE](LICENSE).
 
 ## Limits and notes
 
-- The GUI was checked on screen at 1240x1100 and 1040x860 on Wayland
-  (screenshots in `docs/screenshots/`: home, project, quick-jump, help).
-  Other sizes or themes still need a human look.
+- The GUI was checked on screen on Wayland (headless sway, pixman renderer)
+  at 700x1000, 1200x900 and 1600x1000 this round, and at 907x1006, 1200x1400,
+  1600x520, 700x2400 and 1600x1700 in earlier rounds. The wheel test uses a
+  virtual Wayland pointer; the measured wheel-to-render time was 0.39-0.47 ms
+  on the fixture. Focus rings were checked with a real `Tab` key press.
+  Screenshots in `docs/screenshots/` are from an earlier round and do not
+  show the new Statistics tab yet.
 - ProjMap never scans `~/Work` or `~/Deebuff` for the project map, and never
   moves them. `~/Work/desktop` is only used as the read-only Freebuff
   Desktop list.
@@ -300,3 +350,7 @@ MIT. See [LICENSE](LICENSE).
   Real token counts come from Freebuff CLI chat logs and cover summary calls
   only, as labeled in the app. Freebuff CLI projects with no matching folder
   in the map are not counted.
+- Not known in ProjMap: time spent (never tracked), tokens and messages when
+  no Freebuff CLI logs match the folder, git state when there is no repo,
+  and first seen when the map entry has no added date. ProjMap shows
+  **Not known** for these and never estimates them.

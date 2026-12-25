@@ -8,15 +8,69 @@ Detailed handoff for the next dev session. Read this before you change code.
 - Website: https://bindles.github.io/projmap/ (GitHub Pages from `docs/`).
 - Release: v1.0.0 with a Linux x86_64 tarball (v0.2.0 was before it).
 - Build: `cargo build --release` is clean (no warnings), clippy clean.
-- Tests: `cargo test --release` -> 41 pass (3 in `main.rs`, 30 in `projects.rs`, 8 in `stats.rs`).
+- Tests: `cargo test --release` -> 44 pass (3 in `main.rs`, 30 in `projects.rs`, 11 in `stats.rs`).
 - Binary: `~/Projects/projmap/target/release/projmap`.
 - Launcher: `~/.local/share/applications/projmap.desktop`.
-- GUI was checked with `grim` screenshots at 1240x1100 and 1040x860.
-  Screenshots live in `docs/screenshots/` (`home.png`, `project.png`,
-  `quick-jump.png`, `help.png`).
+- GUI was checked on screen in private headless sway at 700x1000, 1200x900
+  and 1600x1000 this round (plus 907x1006, 1200x1400, 1600x520, 700x2400 and
+  1600x1700 in earlier rounds). Screenshots in `docs/screenshots/`
+  (`home.png`, `project.png`, `quick-jump.png`, `help.png`) are from an
+  earlier round and do not show the Statistics tab yet.
 
 ## What changed in the latest rounds
 
+- Statistics, UI and cleanup pass (Dec 25, branch `improve-home-clarity`):
+  - Data: `TokenUsage` in `src/projects.rs` now has `messages` and counts
+    `chats` for every chat folder with `log.jsonl` (not only chats with
+    summary calls). `messages` counts `[send-message] Sending message with
+    sdk run config` events. `has_tokens()` means at least one summary call;
+    `has_activity()` means chats, messages or tokens. New token fields have
+    `#[serde(default)]` so old caches load. `token_usage_many` stores any
+    project with `has_activity()`. `stats.rs` gains `date_text()` (UTC
+    calendar date, `unknown` for 0) and one generic `parallel_map()`.
+  - Project page: two tabs, `Overview` and `Statistics` (`stats_tab` state,
+    reset on select/view change). Overview shows a short
+    `STATISTICS · SHORT SUMMARY` card + `Full statistics →`. Statistics
+    shows 8 stat tiles, `VISITS, CHATS AND TIME` rows, `TOKENS AND CHATS`
+    detail, the 14-day activity card and a sources card. Every unknown says
+    `Not known` with the reason: time spent (never tracked), tokens/messages
+    with no CLI logs, git rows with no repo, first seen with no added date.
+    Visits count ProjMap opens only. Sources: map file, git, Freebuff CLI
+    manicode logs, nothing estimated.
+  - Redundancy: pulled repeated blocks into `project_status`,
+    `status_line`, `health_parts`, `mono_line`, `plural` (replaces
+    `count_word`), `token_summary`, `chat_summary`, `focus_ring`,
+    `reset_overlays`, `apply_loaded`, `tab_button`, and `parallel_map` for
+    stats/dirs/tokens. Roughly 200 lines of repeated code folded into
+    helpers; net source grew by 535 lines because the new statistics page
+    adds about 480 lines (src total 10,108 -> 10,643).
+  - UI: calmer palette (`BG 0x101219`, `CARD 0x1c202b`, `BORDER 0x303747`,
+    `TEXT 0xedf0f6`, `DIM 0x9aa4b8`, `ACCENT 0x63c9c5`), stronger text
+    contrast, pinned-card next-step on its own line (no squeeze on narrow
+    windows), detail labels 140 px, buttons not stretched full width,
+    help panel explains the tabs and Tab focus.
+  - Focus rings: `action_primary`, `action_plain`, `action_ghost`,
+    `action_ghost_accent`, `side_row`, `side_button` and `tab_button` are
+    `.focusable().tab_stop(true).focus_visible(focus_ring)`. On a project
+    page or dialog `Tab` / `Shift+Tab` calls `window.focus_next/prev`; on
+    home `Tab` still moves the card highlight. Checked with a real `Tab` key
+    press in headless sway: focus ring shows on the Statistics tab and the
+    Back to overview button.
+  - Wheel timing: `detail-scroll` has `.on_scroll(...)`; with
+    `PROJMAP_PERF=1` it logs `scroll_to_render_ms` and `render_ms`. Wheel
+    events were sent with a small virtual Wayland pointer client
+    (`wlr_virtual_pointer_unstable_v1`, move + axis_source/axis_discrete +
+    axis; source in `/tmp/vptr`, not in the repo or dependencies). Measured
+    wheel-to-render: 0.39-0.47 ms (render 0.37-0.45 ms), 8 steps on the
+    fixture. Clicks and Tab were also sent with this pointer / `wtype`.
+  - Checks: `cargo test --release` 44 pass, clippy clean, fmt clean.
+  - Measured on the real map (52 projects, 291 MB CLI logs, headless sway,
+    temp cache): first render 105.8 ms cold / 128.0 ms warm (was 118.4 /
+    118.8; the warm run varies with startup, render itself 1.00-1.55 ms),
+    background load 556.9 / 558.6 ms (was 557 / 570), binary 22,041,672
+    bytes (was 21,979,592, +62 KB from the new page), idle RSS 246.3-246.9
+    MB (was 244.1), idle CPU 0. Small regression in weight and RSS from the
+    new statistics page; no new dependencies. Cache still 96 KB.
 - Polish and speed pass (Dec 24):
   - Detail **Token use** row and pinned-card token line were checked on
     screen in a private headless sway (`1600x1700`, temp `PROJMAP_ROOT`,
@@ -367,15 +421,18 @@ Detailed handoff for the next dev session. Read this before you change code.
   frecency = `visits * 3 + recency bonus` (6 if <1h, 4 if <1d, 2 if <7d,
   0.5 if <30d). `Enter` opens, arrows move, `Esc` closes.
 - Project page (detail view): fixed top area (back to cards link + action row with New chat,
-  Terminal, Folder, Copy path, GitHub, Tile 2; name/path + health ring),
-  then a scroll area with stat tiles, language donut
+  Terminal, Folder, Copy path, GitHub, Tile 2; name/path + health ring;
+  Overview / Statistics tabs), then a scroll area. Overview: missing banner
+  if needed, short statistics summary (`stat_summary`, `Full statistics →`),
+  full details card, stat tiles, language donut
   (`canvas()` + `PathBuilder::fill()` + `window.paint_path`), 14-day
   activity bars, setup file checks, TODO progress, history/GitHub (with
   "Make a git repo" when no `.git` and "Make first commit" when a repo has 0
   commits), recent commits, largest files. A missing folder shows a banner,
   hides setup actions, and offers Remove from map. Actions: new Freebuff chat
   (`foot -D <path> -e freebuff`), terminal, folder, Copy path
-  (`cx.write_to_clipboard`), GitHub.
+  (`cx.write_to_clipboard`), GitHub. Statistics tab (`stats_view`): 8 stat
+  tiles, visits/chats/time rows, token detail, activity card, sources card.
 - Tile view: `tiled` holds a second project path. `Tile 2` opens the
   palette with `palette_tile = true` (current project excluded); picking a
   project renders two `tile_pane` cards side by side (name, path, health,
@@ -407,9 +464,10 @@ Detailed handoff for the next dev session. Read this before you change code.
 ## Keyboard / GPUI notes
 
 - GPUI 0.3 via `gpui_platform::application` (wayland + x11).
-- Theme: dark; accent `0x5cc8c8`; cards `0x1f2330`; border `0x2c3140`.
+- Theme: dark; bg `0x101219`; accent `0x63c9c5`; cards `0x1c202b`; border
+  `0x303747`; text `0xedf0f6`; dim `0x9aa4b8`.
 - Fonts: `Adwaita Sans` (UI), `Adwaita Mono` (code).
-- Window: 1240x860 default, min 1040x680.
+- Window: 1000x700 default, min 620x480.
 - `.w(relative(frac))`, `.gap(px(2.))`, `.text_size(px(..))`,
   `rgb(c).alpha(0.14)` all work. `canvas()` for donuts.
 - Run detached for a manual look:
@@ -544,6 +602,5 @@ Weight before -> after:
 Checks: `cargo test --release` 43 passed, `cargo clippy --release --all-targets`
 clean, `cargo fmt --check` clean.
 
-Not tested directly: wheel-scroll input timing (headless sway here has no
-pointer device, so keys and wheel cannot be injected), and focus rings for
-mouse-only buttons.
+Wheel-scroll timing and focus rings were finished in the Dec 25 pass above
+(virtual Wayland pointer + real `Tab` key; see that section).

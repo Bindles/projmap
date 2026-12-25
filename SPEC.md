@@ -20,11 +20,14 @@ This spec turns the request "see every chat, pull any chat no matter what, panel
 - Standalone `magic.sh <folder>` does the same using only the folder and the HUD snapshot file.
 
 ## 4. Smaller layout
-- Default window 1100x760, minimum 960x620.
+- Default window 1000x700, minimum 620x480. The layout adapts from 620 px wide up (no fixed cut-off).
 
-## 5. Token usage always in motion (planned)
-- Pinned projects that use tokens (AI chats) should stay in motion: if a pinned project has no live session, ProjMap shows a "Start a chat" hint and, on click, launches one.
-- Token counts from Freebuff chat state will be shown per project when available. Data source to be wired from Freebuff chat logs.
+## 5. Token usage and per-project statistics (done)
+- Pinned projects that use tokens (AI chats) stay in motion: if a pinned project has no live session, ProjMap shows a "Start a chat" action and, on click, launches one.
+- Token counts come from Freebuff CLI chat logs (manicode) "Conversation summary completed" events only: real `input_tokens`, `cached_input_tokens` and `output_tokens`; summary calls only, not all chat use. No counts means "Not known".
+- The same logs give chat count (chat folders with `log.jsonl`) and messages sent (`send-message` events). Freebuff Desktop stores no token totals or chat logs here.
+- Each project page has Overview (short statistics summary) and Statistics (full view): visits and opens, chats and messages, tokens, commits, active days in the last 7 and 30 days, branch, uncommitted state, first and last seen. Time spent is not tracked and says "Not known". Nothing is estimated.
+- Visits count opens from ProjMap only. Stats, token logs and live sessions load in parallel off the UI thread and cache to `~/.cache/projmap/app-cache.json` (`PROJMAP_CACHE_DIR`).
 
 ## 6. Freebuff Plus reader (planned)
 - A richer reader for Freebuff CLI chats, like Freebuff Desktop for cloud projects, without touching the default Freebuff CLI.
